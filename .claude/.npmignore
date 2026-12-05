@@ -1,0 +1,5 @@
+# Repo tooling only; the npm package ships .claude/skills/tfl-ts.
+hooks/
+settings.json
+settings.local.json
+.cc-writes/

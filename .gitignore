@@ -35,6 +35,4 @@ skills-lock.json
 
 # Local agent working files
 _agent/
-.claude/hooks/
 .claude/.cc-writes/
-.claude/.npmignore
