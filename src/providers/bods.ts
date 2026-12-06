@@ -1,4 +1,11 @@
-import { BODS_DESCRIPTOR, type DataProvider, type ProviderHealth, type ProviderResult, type VehicleFix, type VehiclePositionsQuery } from './index';
+import {
+  BODS_DESCRIPTOR,
+  type DataProvider,
+  type ProviderHealth,
+  type ProviderResult,
+  type VehicleFix,
+  type VehiclePositionsQuery,
+} from './index';
 
 export { BODS_DESCRIPTOR } from './index';
 
@@ -6,17 +13,26 @@ function decode(value: string): string {
   return value.replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (match, entity: string) => {
     const named: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
     if (entity[0] !== '#') return named[entity] ?? match;
-    const n = entity[1]?.toLowerCase() === 'x' ? parseInt(entity.slice(2), 16) : parseInt(entity.slice(1), 10);
-    return n > 0 && n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff) ? String.fromCodePoint(n) : match;
+    const n =
+      entity[1]?.toLowerCase() === 'x'
+        ? parseInt(entity.slice(2), 16)
+        : parseInt(entity.slice(1), 10);
+    return n > 0 && n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff)
+      ? String.fromCodePoint(n)
+      : match;
   });
 }
 function field(xml: string, name: string): string | undefined {
-  const match = new RegExp(`<(?:(?:[\\w.-]+):)?${name}(?:\\s[^>]*)?>([^<]*)<\\/(?:(?:[\\w.-]+):)?${name}\\s*>`).exec(xml);
+  const match = new RegExp(
+    `<(?:(?:[\\w.-]+):)?${name}(?:\\s[^>]*)?>([^<]*)<\\/(?:(?:[\\w.-]+):)?${name}\\s*>`
+  ).exec(xml);
   return match ? decode(match[1].trim()) : undefined;
 }
 export function parseBodsXml(xml: string): VehicleFix[] {
   const fixes: VehicleFix[] = [];
-  const activities = xml.matchAll(/<(?:[\w.-]+:)?VehicleActivity(?:\s[^>]*)?>([\s\S]*?)<\/(?:[\w.-]+:)?VehicleActivity\s*>/g);
+  const activities = xml.matchAll(
+    /<(?:[\w.-]+:)?VehicleActivity(?:\s[^>]*)?>([\s\S]*?)<\/(?:[\w.-]+:)?VehicleActivity\s*>/g
+  );
   for (const activity of activities) {
     const item = activity[1];
     const vehicleId = field(item, 'VehicleRef');
@@ -25,19 +41,33 @@ export function parseBodsXml(xml: string): VehicleFix[] {
     const lonText = field(item, 'Longitude');
     const recordedAt = Date.parse(field(item, 'RecordedAtTime') ?? '');
     if (!vehicleId || !lineId || !latText || !lonText || !Number.isFinite(recordedAt)) continue;
-    const lat = Number(latText), lon = Number(lonText);
-    if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) continue;
+    const lat = Number(latText),
+      lon = Number(lonText);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180)
+      continue;
     const bearing = field(item, 'Bearing');
     const destinationName = field(item, 'DestinationName');
     const operatorRef = field(item, 'OperatorRef');
     const directionRef = field(item, 'DirectionRef');
-    fixes.push({ vehicleId, lineId, lat, lon, recordedAt,
+    fixes.push({
+      vehicleId,
+      lineId,
+      lat,
+      lon,
+      recordedAt,
       ...(bearing && Number.isFinite(Number(bearing)) ? { bearingDeg: Number(bearing) } : {}),
-      ...(destinationName ? { destinationName } : {}), ...(operatorRef ? { operatorRef } : {}), ...(directionRef ? { directionRef } : {}) });
+      ...(destinationName ? { destinationName } : {}),
+      ...(operatorRef ? { operatorRef } : {}),
+      ...(directionRef ? { directionRef } : {}),
+    });
   }
   return fixes;
 }
-export interface BodsOptions { apiKey: string; staleAfterMs?: number; fetch?: typeof fetch }
+export interface BodsOptions {
+  apiKey: string;
+  staleAfterMs?: number;
+  fetch?: typeof fetch;
+}
 export class BodsProvider implements DataProvider {
   readonly descriptor = BODS_DESCRIPTOR;
   private readonly apiKey: string;
@@ -53,27 +83,79 @@ export class BodsProvider implements DataProvider {
     this.fetcher = options.fetch ?? globalThis.fetch;
   }
   async health(): Promise<ProviderHealth> {
-    if (!this.apiKey) return { status: 'unavailable', issue: { kind: 'missing-credentials', providerId: 'bods' } };
-    if (typeof window !== 'undefined') return { status: 'unavailable', issue: { kind: 'unsupported-runtime', providerId: 'bods' } };
+    if (!this.apiKey)
+      return {
+        status: 'unavailable',
+        issue: {
+          kind: 'missing-credentials',
+          providerId: 'bods',
+          name: BODS_DESCRIPTOR.name,
+          credentials: BODS_DESCRIPTOR.credentials,
+        },
+      };
+    if (typeof window !== 'undefined')
+      return {
+        status: 'unavailable',
+        issue: {
+          kind: 'unsupported-runtime',
+          providerId: 'bods',
+          name: BODS_DESCRIPTOR.name,
+          needs: 'node',
+        },
+      };
     return { status: 'ok' };
   }
   async vehiclePositions(query: VehiclePositionsQuery): Promise<ProviderResult<VehicleFix[]>> {
     const health = await this.health();
     if (health.status !== 'ok') return { ok: false, issue: health.issue };
-    if (query.mode !== 'bus') return { ok: false, issue: { kind: 'no-coverage', providerId: 'bods' } };
+    if (query.mode !== 'bus')
+      return {
+        ok: false,
+        issue: {
+          kind: 'no-coverage',
+          providerId: 'bods',
+          name: BODS_DESCRIPTOR.name,
+          mode: query.mode,
+        },
+      };
     const bounds = query.boundingBox?.join(',');
-    if (!this.cached || (!this.inFlight && Date.now() - this.lastStarted >= BODS_DESCRIPTOR.minIntervalMs)) {
+    if (
+      !this.cached ||
+      (!this.inFlight && Date.now() - this.lastStarted >= BODS_DESCRIPTOR.minIntervalMs)
+    ) {
       this.lastStarted = Date.now();
       this.bounds = bounds;
       this.inFlight = true;
-      this.cached = this.request(bounds).finally(() => { this.inFlight = false; });
+      this.cached = this.request(bounds).finally(() => {
+        this.inFlight = false;
+      });
     } else if (this.bounds && this.bounds !== bounds) {
-      return { ok: false, issue: { kind: 'no-coverage', providerId: 'bods' } };
+      return {
+        ok: false,
+        issue: {
+          kind: 'rate-limited',
+          providerId: 'bods',
+          name: BODS_DESCRIPTOR.name,
+          retryAfterMs: Math.max(
+            0,
+            BODS_DESCRIPTOR.minIntervalMs - (Date.now() - this.lastStarted)
+          ),
+        },
+      };
     }
     const result = await this.cached;
     if (!result.ok) return result;
-    const lines = query.lineIds?.map(line => line.toLowerCase());
-    const data = result.data.filter(fix => Date.now() - fix.recordedAt <= this.staleAfterMs && (!lines?.length || lines.includes(fix.lineId.toLowerCase())) && (!query.boundingBox || (fix.lon >= query.boundingBox[0] && fix.lat >= query.boundingBox[1] && fix.lon <= query.boundingBox[2] && fix.lat <= query.boundingBox[3])));
+    const lines = query.lineIds?.map((line) => line.toLowerCase());
+    const data = result.data.filter(
+      (fix) =>
+        Date.now() - fix.recordedAt <= this.staleAfterMs &&
+        (!lines?.length || lines.includes(fix.lineId.toLowerCase())) &&
+        (!query.boundingBox ||
+          (fix.lon >= query.boundingBox[0] &&
+            fix.lat >= query.boundingBox[1] &&
+            fix.lon <= query.boundingBox[2] &&
+            fix.lat <= query.boundingBox[3]))
+    );
     return { ...result, data };
   }
   private async request(bounds?: string): Promise<ProviderResult<VehicleFix[]>> {
@@ -83,13 +165,58 @@ export class BodsProvider implements DataProvider {
     if (bounds) url.searchParams.set('boundingBox', bounds);
     try {
       const response = await this.fetcher(url.toString());
-      if (!response.ok) return { ok: false, issue: { kind: response.status === 401 || response.status === 403 ? 'invalid-credentials' : response.status === 429 ? 'rate-limited' : 'unavailable', providerId: 'bods' } };
-      return { ok: true, data: parseBodsXml(await response.text()), providerId: 'bods', asOf: Date.now(), attribution: BODS_DESCRIPTOR.licence.attribution };
-    } catch { return { ok: false, issue: { kind: 'unavailable', providerId: 'bods' } }; }
+      if (response.status === 401 || response.status === 403)
+        return {
+          ok: false,
+          issue: {
+            kind: 'invalid-credentials',
+            providerId: 'bods',
+            name: BODS_DESCRIPTOR.name,
+            credentials: BODS_DESCRIPTOR.credentials,
+          },
+        };
+      if (response.status === 429)
+        return {
+          ok: false,
+          issue: {
+            kind: 'rate-limited',
+            providerId: 'bods',
+            name: BODS_DESCRIPTOR.name,
+            retryAfterMs: BODS_DESCRIPTOR.minIntervalMs,
+          },
+        };
+      if (!response.ok)
+        return {
+          ok: false,
+          issue: { kind: 'unavailable', providerId: 'bods', name: BODS_DESCRIPTOR.name },
+        };
+      return {
+        ok: true,
+        data: parseBodsXml(await response.text()),
+        providerId: 'bods',
+        asOf: Date.now(),
+        attribution: BODS_DESCRIPTOR.licence.attribution,
+      };
+    } catch {
+      return {
+        ok: false,
+        issue: { kind: 'unavailable', providerId: 'bods', name: BODS_DESCRIPTOR.name },
+      };
+    }
   }
 }
-export interface BusArrival { vehicleId?: string | null; lineId?: string | null; timeToStation?: number | null }
-export interface MergedBusFix { vehicleId: string; fix?: VehicleFix; arrivals: BusArrival[]; timeToStation?: number; agreement: 'consistent' | 'divergent' | 'unmatched' }
+export interface BusArrival {
+  vehicleId?: string | null;
+  lineId?: string | null;
+  timeToStation?: number | null;
+}
+export interface MergedBusFix {
+  vehicleId: string;
+  fix?: VehicleFix;
+  arrivals: BusArrival[];
+  timeToStation?: number;
+  agreement: 'consistent' | 'divergent' | 'unmatched';
+}
 const normalize = (value: string): string => value.toUpperCase().replace(/[^A-Z0-9]/g, '');
 export function mergeBusFixes(tflArrivals: BusArrival[], fixes: VehicleFix[]): MergedBusFix[] {
   const vehicles = new Map<string, MergedBusFix>();
@@ -97,18 +224,32 @@ export function mergeBusFixes(tflArrivals: BusArrival[], fixes: VehicleFix[]): M
     const id = normalize(fix.vehicleId);
     if (!id) continue;
     const existing = vehicles.get(id);
-    if (!existing || !existing.fix || existing.fix.recordedAt < fix.recordedAt) vehicles.set(id, { vehicleId: fix.vehicleId, fix, arrivals: [], agreement: 'unmatched' });
+    if (!existing || !existing.fix || existing.fix.recordedAt < fix.recordedAt)
+      vehicles.set(id, { vehicleId: fix.vehicleId, fix, arrivals: [], agreement: 'unmatched' });
   }
   for (const arrival of tflArrivals) {
     const id = normalize(arrival.vehicleId ?? '');
     if (!id) continue;
-    const vehicle = vehicles.get(id) ?? { vehicleId: arrival.vehicleId ?? id, arrivals: [], agreement: 'unmatched' };
+    const vehicle = vehicles.get(id) ?? {
+      vehicleId: arrival.vehicleId ?? id,
+      arrivals: [],
+      agreement: 'unmatched',
+    };
     vehicle.arrivals.push(arrival);
-    if (arrival.timeToStation != null && (vehicle.timeToStation == null || arrival.timeToStation < vehicle.timeToStation)) vehicle.timeToStation = arrival.timeToStation;
+    if (
+      arrival.timeToStation != null &&
+      (vehicle.timeToStation == null || arrival.timeToStation < vehicle.timeToStation)
+    )
+      vehicle.timeToStation = arrival.timeToStation;
     vehicles.set(id, vehicle);
   }
   for (const vehicle of vehicles.values()) {
-    if (vehicle.fix && vehicle.arrivals.length) vehicle.agreement = vehicle.arrivals.some(a => a.lineId && normalize(a.lineId) !== normalize(vehicle.fix?.lineId ?? '')) ? 'divergent' : 'consistent';
+    if (vehicle.fix && vehicle.arrivals.length)
+      vehicle.agreement = vehicle.arrivals.some(
+        (a) => a.lineId && normalize(a.lineId) !== normalize(vehicle.fix?.lineId ?? '')
+      )
+        ? 'divergent'
+        : 'consistent';
   }
   return [...vehicles.values()];
 }
