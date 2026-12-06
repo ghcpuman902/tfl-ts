@@ -68,7 +68,17 @@
       "import": "./dist/esm/*.js",
       "require": "./dist/cjs/*.js"
     },
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./providers": {
+      "types": "./dist/cjs/providers/index.d.ts",
+      "import": "./dist/esm/providers/index.js",
+      "require": "./dist/cjs/providers/index.js"
+    },
+    "./providers/bods": {
+      "types": "./dist/cjs/providers/bods.d.ts",
+      "import": "./dist/esm/providers/bods.js",
+      "require": "./dist/cjs/providers/bods.js"
+    }
   },
   "files": [
     "dist/",
@@ -87,7 +97,8 @@
     "server.json",
     "AGENTS.md",
     "ERROR.md",
-    ".claude/"
+    ".claude/",
+    "docs/PROVIDERS.md"
   ],
   "scripts": {
     "clean": "rm -rf dist",

@@ -84,6 +84,7 @@ describe('TflMcpServer', () => {
 
     const result = response?.result as { tools: Array<{ name: string; inputSchema?: Record<string, unknown> }> };
     expect(result.tools.map((tool) => tool.name)).toEqual([
+      'get_data_sources',
       'get_supported_modes',
       'resolve_line_id',
       'docs',

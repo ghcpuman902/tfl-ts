@@ -64,10 +64,10 @@ describe('compiled `tfl mcp` over stdio with no key (run pnpm run build before p
     child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
   });
 
-  test('tools/list: 7 read-only tools with object input schemas', async () => {
+  test('tools/list: 8 read-only tools with object input schemas', async () => {
     const { result } = await request('tools/list');
     const tools = (result as { tools: Tool[] }).tools;
-    expect(tools).toHaveLength(7);
+    expect(tools).toHaveLength(8);
     for (const tool of tools) {
       expect(tool.inputSchema?.type).toBe('object');
       expect(typeof tool.inputSchema?.properties).toBe('object');
@@ -83,7 +83,7 @@ describe('compiled `tfl mcp` over stdio with no key (run pnpm run build before p
       });
     }
     const offline = tools.filter((tool) => tool.annotations?.openWorldHint === false).map((tool) => tool.name);
-    expect(offline.sort()).toEqual(['docs', 'get_supported_modes', 'resolve_line_id']);
+    expect(offline.sort()).toEqual(['docs', 'get_data_sources', 'get_supported_modes', 'resolve_line_id']);
   });
 
   test('resources and prompts list empty', async () => {
