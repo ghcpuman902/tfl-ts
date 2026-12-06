@@ -34,7 +34,7 @@ export class SourceRegistry {
     return Promise.all(this.list().map(async descriptor => {
       const provider = this.providers.find(p => p.descriptor.id === descriptor.id);
       if (!provider) return { providerId: descriptor.id, enabled: false, health: { status: 'unavailable', issue: { kind: 'missing-credentials', providerId: descriptor.id } } };
-      try { return { providerId: descriptor.id, enabled: true, health: await provider.health() }; }
+      try { const health = await provider.health(); return { providerId: descriptor.id, enabled: !(health.status !== 'ok' && health.issue.kind === 'missing-credentials'), health }; }
       catch { return { providerId: descriptor.id, enabled: true, health: { status: 'unavailable', issue: { kind: 'unavailable', providerId: descriptor.id } } }; }
     }));
   }
