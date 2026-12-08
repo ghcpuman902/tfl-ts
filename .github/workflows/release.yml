@@ -59,20 +59,8 @@ jobs:
         run: |
           pnpm exec ts-node script/checkVersion.ts --tag="$TAG"
 
-      - name: Lint
-        run: pnpm run lint
-
-      - name: Build (tsc for cjs and esm, also the typecheck)
-        run: pnpm run build
-
-      - name: Test
-        run: pnpm run test
-
-      - name: Check
-        run: pnpm run check
-
-      - name: Pack (dry run)
-        run: npm pack --dry-run
+      - name: Release checks
+        run: pnpm run release:check
 
       - name: Publish
         run: npm publish --provenance --access public

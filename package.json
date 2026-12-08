@@ -104,6 +104,7 @@
   "scripts": {
     "clean": "rm -rf dist",
     "build": "pnpm run clean && tsc -p tsconfig.json && tsc -p tsconfig.esm.json && ts-node script/rewriteEsmSpecifiers.ts && ts-node script/writeDistModuleType.ts",
+    "release:check": "ts-node script/releaseCheck.ts",
     "measure:bundle": "ts-node script/measureBundle.ts",
     "test": "jest",
     "lint": "eslint src",

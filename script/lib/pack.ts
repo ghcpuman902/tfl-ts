@@ -1,9 +1,10 @@
 import { execFileSync } from 'child_process';
-import { mkdtempSync, rmSync } from 'fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'fs';
 import path from 'path';
 
 export const root = path.resolve(__dirname, '../..');
 export function temporaryDirectory(): string {
+  mkdirSync(path.join(root, '_agent'), { recursive: true });
   return mkdtempSync(path.join(root, '_agent', 'release-'));
 }
 export function pack(destination: string, dryRun = false): { filename: string; unpackedSize: number; files: { path: string }[] } {
