@@ -69,9 +69,13 @@ export function parseBodsXml(xml: string): VehicleFix[] {
 }
 /** Credentials and request options for BODS. */
 export interface BodsOptions {
+  /** BODS API key. */
   apiKey: string;
+  /** Maximum fix age in milliseconds. Defaults to 120000. */
   staleAfterMs?: number;
+  /** Request timeout in milliseconds. Defaults to 15000. */
   timeoutMs?: number;
+  /** Custom fetch implementation; defaults to the global fetch. */
   fetch?: typeof fetch;
 }
 /** Fetch and filter BODS bus positions. */
@@ -222,16 +226,24 @@ export class BodsProvider implements DataProvider {
 }
 /** TfL arrival fields used to match a vehicle. */
 export interface BusArrival {
+  /** Vehicle registration or identifier. */
   vehicleId?: string | null;
+  /** Line identifier. */
   lineId?: string | null;
+  /** Time to station in seconds. */
   timeToStation?: number | null;
 }
 /** A vehicle position and its matching arrivals. */
 export interface MergedBusFix<A extends BusArrival = BusArrival> {
+  /** Vehicle registration or identifier. */
   vehicleId: string;
+  /** Newest matching position, if available. */
   fix?: VehicleFix;
+  /** Matching TfL arrivals. */
   arrivals: A[];
+  /** Time to station in seconds. */
   timeToStation?: number;
+  /** Whether matching arrival lines agree with the fix. */
   agreement: 'consistent' | 'divergent' | 'unmatched';
 }
 const normalize = (value: string): string => value.toUpperCase().replace(/[^A-Z0-9]/g, '');

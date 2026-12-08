@@ -1,6 +1,6 @@
 # Optional data providers
 
-`client.sources.list()` lists known sources and `await client.sources.status()` reports their availability. Optional providers are supplied as instances in `new TflClient({ appKey, providers: [...] })`. TfL remains the source for arrivals. BODS is registered even when it is not configured. If provider IDs repeat, the registry keeps the first. Vehicle position queries use the first provider covering the requested mode; if it fails, the registry reports an `unavailable` issue without trying another provider.
+`client.sources.list()` lists known sources and `await client.sources.status()` reports their availability as `SourceStatus` entries. Optional providers are supplied as instances in `new TflClient({ appKey, providers: [...] })`. TfL remains the source for arrivals. BODS is registered even when it is not configured. If provider IDs repeat, the registry keeps the first. Vehicle position queries use the first provider covering the requested mode; if it fails, the registry reports an `unavailable` issue without trying another provider.
 
 Provider descriptors and issues contain no secret values. Each issue includes the provider name and ID; credential issues include signup details, rate limits include `retryAfterMs`, stale issues include `ageMs`, unsupported runtimes include `needs: 'node'`, and coverage issues include the requested `mode`. The `tfl-ts/providers` subpath exports the provider types and registry. The BODS implementation is available separately from `tfl-ts/providers/bods`.
 

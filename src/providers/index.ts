@@ -2,7 +2,7 @@
 export type ProviderId = string;
 /** Data a provider can supply. */
 export type Capability = 'arrivals' | 'vehicle-positions';
-/** Transport mode supported by a provider. */
+/** Transport mode supported by a provider. Members may grow in minor releases. */
 export type TravelMode =
   | 'bus'
   | 'tube'
@@ -14,64 +14,121 @@ export type TravelMode =
   | 'river-bus';
 /** How to obtain and configure provider credentials. */
 export interface CredentialSpec {
+  /** Credential mechanism. */
   kind: 'api-key';
+  /** Configuration keys used for credentials. */
   configKeys: string[];
+  /** Whether credentials are free. */
   free: boolean;
+  /** Credential registration URL. */
   signupUrl: string;
+  /** Credential documentation URL. */
   docsUrl: string;
+  /** How to obtain credentials. */
   summary: string;
 }
 /** Provider capabilities, coverage, runtime and licence. */
 export interface ProviderDescriptor {
+  /** Provider identifier. */
   id: ProviderId;
+  /** Provider display name. */
   name: string;
+  /** Provider role. */
   role: 'reference';
+  /** Supported data capabilities. */
   capabilities: Capability[];
+  /** Supported transport modes. */
   coverage: TravelMode[];
+  /** Supported runtime. */
   runtime: 'any' | 'node-only';
+  /** Credential requirements. */
   credentials: CredentialSpec;
+  /** Minimum request interval in milliseconds. */
   minIntervalMs: number;
-  licence: { name: string; url: string; attribution: string };
+  /** Licence name, URL, and required attribution. */
+  licence: {
+    /** Licence name. */
+    name: string;
+    /** Licence URL. */
+    url: string;
+    /** Attribution to display with provider data. */
+    attribution: string;
+  };
 }
-/** Reason a provider cannot return data. */
-export type SourceIssue = { providerId: ProviderId; name: string } & (
-  | { kind: 'missing-credentials' | 'invalid-credentials'; credentials: CredentialSpec }
-  | { kind: 'unsupported-runtime'; needs: 'node' }
-  | { kind: 'rate-limited'; retryAfterMs: number }
-  | { kind: 'stale'; ageMs: number }
-  | { kind: 'no-coverage'; mode: TravelMode }
-  | { kind: 'unavailable' }
+/** Reason a provider cannot return data. Kinds may grow in minor releases.
+ * `providerId` and `name` identify the source. Credential issues include `credentials`;
+ * `needs` identifies the required runtime, `retryAfterMs` is the wait before retrying,
+ * `ageMs` is the age of the freshest fix, and `mode` is the requested mode.
+ */
+export type SourceIssue = {
+  /** Provider identifier. */
+  providerId: ProviderId;
+  /** Provider display name. */
+  name: string;
+} & (
+  | { /** Credential failure. */ kind: 'missing-credentials' | 'invalid-credentials'; /** Credential requirements. */ credentials: CredentialSpec }
+  | { /** Runtime failure. */ kind: 'unsupported-runtime'; /** Required runtime. */ needs: 'node' }
+  | { /** Rate limit failure. */ kind: 'rate-limited'; /** Milliseconds to wait before retrying. */ retryAfterMs: number }
+  | { /** Stale data. */ kind: 'stale'; /** Age of the freshest fix in milliseconds. */ ageMs: number }
+  | { /** Unsupported mode. */ kind: 'no-coverage'; /** Requested mode. */ mode: TravelMode }
+  | { /** Provider unavailable. */ kind: 'unavailable' }
 );
 /** Current availability of a provider. */
 export type ProviderHealth =
-  | { status: 'ok' }
-  | { status: 'degraded' | 'unavailable'; issue: SourceIssue };
+  | { /** Health state. */ status: 'ok' }
+  | { /** Health state. */ status: 'degraded' | 'unavailable'; /** Reason for the state. */ issue: SourceIssue };
 /** Provider data or an issue explaining its absence. */
 export type ProviderResult<T> =
-  | { ok: true; data: T; providerId: ProviderId; asOf: number; attribution: string }
-  | { ok: false; issue: SourceIssue };
+  | {
+      /** Marks a successful result. */
+      ok: true;
+      /** Returned data. */
+      data: T;
+      /** Provider identifier. */
+      providerId: ProviderId;
+      /** Result timestamp in epoch milliseconds. */
+      asOf: number;
+      /** Attribution to display with the data. */
+      attribution: string;
+    }
+  | { /** Marks a failed result. */ ok: false; /** Reason data is unavailable. */ issue: SourceIssue };
 /** A recorded vehicle position. */
 export interface VehicleFix {
+  /** Vehicle identifier. */
   vehicleId: string;
+  /** Line identifier. */
   lineId: string;
+  /** Latitude in degrees. */
   lat: number;
+  /** Longitude in degrees. */
   lon: number;
+  /** Bearing in degrees. */
   bearingDeg?: number;
+  /** Destination name. */
   destinationName?: string;
+  /** Position timestamp in epoch milliseconds. */
   recordedAt: number;
+  /** Operator reference. */
   operatorRef?: string;
+  /** Direction reference. */
   directionRef?: string;
 }
 /** Filters for a vehicle positions request. */
 export interface VehiclePositionsQuery {
+  /** Requested transport mode. */
   mode: TravelMode;
+  /** Optional line identifiers to filter. */
   lineIds?: string[];
+  /** Optional bounds in [minLon, minLat, maxLon, maxLat] order. Invalid bounds return unavailable without a request. */
   boundingBox?: [number, number, number, number];
 }
 /** Interface implemented by an optional data provider. */
 export interface DataProvider {
+  /** Provider metadata. */
   descriptor: ProviderDescriptor;
+  /** Report provider availability. */
   health(): Promise<ProviderHealth>;
+  /** Fetch positions matching the query. */
   vehiclePositions?(query: VehiclePositionsQuery): Promise<ProviderResult<VehicleFix[]>>;
 }
 /** Metadata for the Bus Open Data Service provider. */
@@ -103,6 +160,15 @@ Object.freeze(BODS_DESCRIPTOR.credentials.configKeys);
 Object.freeze(BODS_DESCRIPTOR.credentials);
 Object.freeze(BODS_DESCRIPTOR.licence);
 Object.freeze(BODS_DESCRIPTOR);
+/** Availability of a registered provider. */
+export interface SourceStatus {
+  /** Provider identifier. */
+  providerId: ProviderId;
+  /** Whether the provider is configured. */
+  enabled: boolean;
+  /** Current provider health. */
+  health: ProviderHealth;
+}
 /** Registry of optional data providers. */
 export class SourceRegistry {
   private readonly providers: DataProvider[];
@@ -124,7 +190,7 @@ export class SourceRegistry {
       ...(!this.providers.some((p) => p.descriptor.id === 'bods') ? [BODS_DESCRIPTOR] : []),
     ];
   }
-  async status(): Promise<{ providerId: ProviderId; enabled: boolean; health: ProviderHealth }[]> {
+  async status(): Promise<SourceStatus[]> {
     return Promise.all(
       this.list().map(async (descriptor) => {
         const provider = this.providers.find((p) => p.descriptor.id === descriptor.id);
