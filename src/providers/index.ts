@@ -1,12 +1,15 @@
 import { TflError } from '../errors';
 
+/** Identifier for a data provider. */
 export type ProviderId = string;
+/** Data a provider can supply. */
 export type Capability =
   | 'arrivals'
   | 'vehicle-positions'
   | 'movements'
   | 'berth-steps'
   | 'segment-times';
+/** Transport mode supported by a provider. */
 export type TravelMode =
   | 'bus'
   | 'tube'
@@ -16,6 +19,7 @@ export type TravelMode =
   | 'elizabeth-line'
   | 'national-rail'
   | 'river-bus';
+/** How to obtain and configure provider credentials. */
 export interface CredentialSpec {
   kind: 'api-key';
   configKeys: string[];
@@ -24,6 +28,7 @@ export interface CredentialSpec {
   docsUrl: string;
   summary: string;
 }
+/** Provider capabilities, coverage, runtime and licence. */
 export interface ProviderDescriptor {
   id: ProviderId;
   name: string;
@@ -35,6 +40,7 @@ export interface ProviderDescriptor {
   minIntervalMs: number;
   licence: { name: string; url: string; attribution: string };
 }
+/** Reason a provider cannot return data. */
 export type SourceIssue = { providerId: ProviderId; name: string } & (
   | { kind: 'missing-credentials' | 'invalid-credentials'; credentials: CredentialSpec }
   | { kind: 'unsupported-runtime'; needs: 'node' }
@@ -43,12 +49,15 @@ export type SourceIssue = { providerId: ProviderId; name: string } & (
   | { kind: 'no-coverage'; mode: TravelMode }
   | { kind: 'unavailable' }
 );
+/** Current availability of a provider. */
 export type ProviderHealth =
   | { status: 'ok' }
   | { status: 'degraded' | 'unavailable'; issue: SourceIssue };
+/** Provider data or an issue explaining its absence. */
 export type ProviderResult<T> =
   | { ok: true; data: T; providerId: ProviderId; asOf: number; attribution: string }
   | { ok: false; issue: SourceIssue };
+/** A recorded vehicle position. */
 export interface VehicleFix {
   vehicleId: string;
   lineId: string;
@@ -60,22 +69,26 @@ export interface VehicleFix {
   operatorRef?: string;
   directionRef?: string;
 }
+/** Filters for a vehicle positions request. */
 export interface VehiclePositionsQuery {
   mode: TravelMode;
   lineIds?: string[];
   boundingBox?: [number, number, number, number];
 }
+/** Interface implemented by an optional data provider. */
 export interface DataProvider {
   descriptor: ProviderDescriptor;
   health(): Promise<ProviderHealth>;
   vehiclePositions?(query: VehiclePositionsQuery): Promise<ProviderResult<VehicleFix[]>>;
 }
+/** Error carrying a provider issue. */
 export class ProviderError extends TflError {
   constructor(public readonly issue: SourceIssue) {
     super(`Provider ${issue.providerId}: ${issue.kind}`);
     this.name = 'ProviderError';
   }
 }
+/** Error indicating that provider credentials are missing. */
 export class MissingCredentialsError extends ProviderError {
   constructor(descriptor: ProviderDescriptor) {
     super({
@@ -87,6 +100,7 @@ export class MissingCredentialsError extends ProviderError {
     this.name = 'MissingCredentialsError';
   }
 }
+/** Metadata for the Bus Open Data Service provider. */
 export const BODS_DESCRIPTOR: ProviderDescriptor = {
   id: 'bods',
   name: 'Bus Open Data Service',
@@ -109,6 +123,7 @@ export const BODS_DESCRIPTOR: ProviderDescriptor = {
     attribution: 'Bus location data from the Bus Open Data Service (Department for Transport).',
   },
 };
+/** Registry of optional data providers. */
 export class SourceRegistry {
   private readonly providers: DataProvider[];
   constructor(providers: DataProvider[] = []) {

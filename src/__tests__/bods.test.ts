@@ -68,3 +68,22 @@ test('reports retry time when a different bounding box cannot use the cached req
   expect(fetcher).toHaveBeenCalledTimes(1);
   clock.mockRestore();
 });
+
+test.each([401, 403, 429, 500])('handles HTTP %i without exposing the key', async (status) => {
+  const key = 'private-key-value';
+  const provider = new BodsProvider({ apiKey: key, fetch: async (): Promise<Response> => new Response('', { status }) });
+  const result = await provider.vehiclePositions({ mode: 'bus' });
+  expect(result.ok).toBe(false);
+  if (!result.ok) {
+    expect(result.issue.kind).toBe(status === 429 ? 'rate-limited' : status === 500 ? 'unavailable' : 'invalid-credentials');
+  }
+  expect(JSON.stringify(result)).not.toContain(key);
+});
+
+test('handles network errors without exposing the key', async () => {
+  const key = 'private-key-value';
+  const provider = new BodsProvider({ apiKey: key, fetch: async (): Promise<Response> => { throw new Error(key); } });
+  const result = await provider.vehiclePositions({ mode: 'bus' });
+  expect(result).toMatchObject({ ok: false, issue: { kind: 'unavailable' } });
+  expect(JSON.stringify(result)).not.toContain(key);
+});

@@ -28,6 +28,7 @@ function field(xml: string, name: string): string | undefined {
   ).exec(xml);
   return match ? decode(match[1].trim()) : undefined;
 }
+/** Parse BODS vehicle activities into position fixes. */
 export function parseBodsXml(xml: string): VehicleFix[] {
   const fixes: VehicleFix[] = [];
   const activities = xml.matchAll(
@@ -63,11 +64,13 @@ export function parseBodsXml(xml: string): VehicleFix[] {
   }
   return fixes;
 }
+/** Credentials and request options for BODS. */
 export interface BodsOptions {
   apiKey: string;
   staleAfterMs?: number;
   fetch?: typeof fetch;
 }
+/** Fetch and filter BODS bus positions. */
 export class BodsProvider implements DataProvider {
   readonly descriptor = BODS_DESCRIPTOR;
   private readonly apiKey: string;
@@ -205,11 +208,13 @@ export class BodsProvider implements DataProvider {
     }
   }
 }
+/** TfL arrival fields used to match a vehicle. */
 export interface BusArrival {
   vehicleId?: string | null;
   lineId?: string | null;
   timeToStation?: number | null;
 }
+/** A vehicle position and its matching arrivals. */
 export interface MergedBusFix {
   vehicleId: string;
   fix?: VehicleFix;
@@ -218,6 +223,7 @@ export interface MergedBusFix {
   agreement: 'consistent' | 'divergent' | 'unmatched';
 }
 const normalize = (value: string): string => value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+/** Join TfL arrivals and BODS fixes by vehicle registration. */
 export function mergeBusFixes(tflArrivals: BusArrival[], fixes: VehicleFix[]): MergedBusFix[] {
   const vehicles = new Map<string, MergedBusFix>();
   for (const fix of fixes) {

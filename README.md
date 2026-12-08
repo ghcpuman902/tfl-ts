@@ -380,3 +380,9 @@ MIT. Not affiliated with Transport for London.
 | GitHub | [ghcpuman902/tfl-ts](https://github.com/ghcpuman902/tfl-ts) |
 | Issues | [Report bugs](https://github.com/ghcpuman902/tfl-ts/issues) |
 | Live demo | [tfl-ts.dev](https://tfl-ts.dev/) |
+
+## Optional data providers
+
+Use `tfl-ts/providers` for provider types and `tfl-ts/providers/bods` for bus positions from the Bus Open Data Service. See [the providers guide](docs/PROVIDERS.md) for setup, credentials and attribution.
+
+UI helpers are also available from `tfl-ts/utils/ui`.
