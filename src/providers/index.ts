@@ -131,8 +131,8 @@ export class SourceRegistry {
   }
   list(): ProviderDescriptor[] {
     return [
-      BODS_DESCRIPTOR,
-      ...this.providers.filter((p) => p.descriptor.id !== 'bods').map((p) => p.descriptor),
+      ...this.providers.map((p) => p.descriptor),
+      ...(!this.providers.some((p) => p.descriptor.id === 'bods') ? [BODS_DESCRIPTOR] : []),
     ];
   }
   async status(): Promise<{ providerId: ProviderId; enabled: boolean; health: ProviderHealth }[]> {
@@ -174,30 +174,28 @@ export class SourceRegistry {
     );
   }
   async vehiclePositions(query: VehiclePositionsQuery): Promise<ProviderResult<VehicleFix[]>> {
-    const descriptor = this.list().find(
-      (d) => d.coverage.includes(query.mode) && d.capabilities.includes('vehicle-positions')
+    const provider = this.providers.find(
+      (p) => p.descriptor.coverage.includes(query.mode) && p.vehiclePositions
     );
-    if (!descriptor)
-      return {
-        ok: false,
-        issue: {
-          kind: 'no-coverage',
-          providerId: 'sources',
-          name: 'Data sources',
-          mode: query.mode,
-        },
-      };
-    const provider = this.providers.find((p) => p.descriptor.id === descriptor.id);
-    if (!provider?.vehiclePositions)
+    if (provider?.vehiclePositions) return provider.vehiclePositions(query);
+    if (query.mode === 'bus')
       return {
         ok: false,
         issue: {
           kind: 'missing-credentials',
-          providerId: descriptor.id,
-          name: descriptor.name,
-          credentials: descriptor.credentials,
+          providerId: BODS_DESCRIPTOR.id,
+          name: BODS_DESCRIPTOR.name,
+          credentials: BODS_DESCRIPTOR.credentials,
         },
       };
-    return provider.vehiclePositions(query);
+    return {
+      ok: false,
+      issue: {
+        kind: 'no-coverage',
+        providerId: 'sources',
+        name: 'Data sources',
+        mode: query.mode,
+      },
+    };
   }
 }

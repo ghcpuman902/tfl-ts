@@ -27,3 +27,22 @@ test('unconfigured sources report missing credentials', async () => {
     },
   });
 });
+
+
+test('supplied providers take precedence and the BODS stub remains available', async () => {
+  const result = { ok: true as const, data: [], providerId: 'custom', asOf: 1, attribution: '' };
+  const vehiclePositions = jest.fn().mockResolvedValue(result);
+  const custom = {
+    descriptor: { ...BODS_DESCRIPTOR, id: 'custom' },
+    health: async () => ({ status: 'ok' as const }),
+    vehiclePositions,
+  };
+  const sources = new SourceRegistry([custom]);
+  expect(sources.list()).toEqual([custom.descriptor, BODS_DESCRIPTOR]);
+  expect(await sources.vehiclePositions({ mode: 'bus' })).toEqual(result);
+  expect(vehiclePositions).toHaveBeenCalledTimes(1);
+  const other = new SourceRegistry([{ ...custom, descriptor: { ...custom.descriptor, coverage: ['tube'] } }]);
+  expect(await other.vehiclePositions({ mode: 'bus' })).toMatchObject({
+    ok: false, issue: { kind: 'missing-credentials', providerId: 'bods' },
+  });
+});
