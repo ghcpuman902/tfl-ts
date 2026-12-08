@@ -24,9 +24,9 @@ function decode(value: string): string {
 }
 function field(xml: string, name: string): string | undefined {
   const match = new RegExp(
-    `<(?:(?:[\\w.-]+):)?${name}(?:\\s[^>]*)?>([^<]*)<\\/(?:(?:[\\w.-]+):)?${name}\\s*>`
+    `<(?:(?:[\\w.-]+):)?${name}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/(?:(?:[\\w.-]+):)?${name}\\s*>`
   ).exec(xml);
-  return match ? decode(match[1].trim()) : undefined;
+  return match ? match[1].trim().replace(/<!\[CDATA\[([\s\S]*?)\]\]>|([^<]+)/g, (_match, cdata: string | undefined, text: string | undefined) => cdata ?? decode(text ?? '')) : undefined;
 }
 /** Parse BODS vehicle activities into position fixes. */
 export function parseBodsXml(xml: string): VehicleFix[] {
@@ -68,6 +68,7 @@ export function parseBodsXml(xml: string): VehicleFix[] {
 export interface BodsOptions {
   apiKey: string;
   staleAfterMs?: number;
+  timeoutMs?: number;
   fetch?: typeof fetch;
 }
 /** Fetch and filter BODS bus positions. */
@@ -75,6 +76,7 @@ export class BodsProvider implements DataProvider {
   readonly descriptor = BODS_DESCRIPTOR;
   readonly #apiKey: string;
   private readonly staleAfterMs: number;
+  private readonly timeoutMs: number;
   private readonly fetcher: typeof fetch;
   private lastStarted = -Infinity;
   private cached?: Promise<ProviderResult<VehicleFix[]>>;
@@ -83,6 +85,7 @@ export class BodsProvider implements DataProvider {
   constructor(options: BodsOptions) {
     this.#apiKey = options.apiKey;
     this.staleAfterMs = options.staleAfterMs ?? 120000;
+    this.timeoutMs = options.timeoutMs ?? 15000;
     this.fetcher = options.fetch ?? globalThis.fetch;
   }
   async health(): Promise<ProviderHealth> {
@@ -121,7 +124,10 @@ export class BodsProvider implements DataProvider {
           mode: query.mode,
         },
       };
-    const bounds = query.boundingBox?.join(',');
+    const box = query.boundingBox;
+    if (box && (!box.every(Number.isFinite) || box[0] > box[2] || box[1] > box[3]))
+      return { ok: false, issue: { kind: 'unavailable', providerId: 'bods', name: BODS_DESCRIPTOR.name } };
+    const bounds = box?.join(',');
     if (
       !this.cached ||
       (!this.inFlight && Date.now() - this.lastStarted >= BODS_DESCRIPTOR.minIntervalMs)
@@ -140,7 +146,7 @@ export class BodsProvider implements DataProvider {
           providerId: 'bods',
           name: BODS_DESCRIPTOR.name,
           retryAfterMs: Math.max(
-            0,
+            this.inFlight ? 1000 : 1,
             BODS_DESCRIPTOR.minIntervalMs - (Date.now() - this.lastStarted)
           ),
         },
@@ -148,10 +154,13 @@ export class BodsProvider implements DataProvider {
     }
     const result = await this.cached;
     if (!result.ok) return result;
+    const now = Date.now();
+    const fresh = result.data.filter((fix) => now - fix.recordedAt <= this.staleAfterMs);
+    if (result.data.length && !fresh.length)
+      return { ok: false, issue: { kind: 'stale', providerId: 'bods', name: BODS_DESCRIPTOR.name, ageMs: now - Math.max(...result.data.map((fix) => fix.recordedAt)) } };
     const lines = query.lineIds?.map((line) => line.toLowerCase());
-    const data = result.data.filter(
+    const data = fresh.filter(
       (fix) =>
-        Date.now() - fix.recordedAt <= this.staleAfterMs &&
         (!lines?.length || lines.includes(fix.lineId.toLowerCase())) &&
         (!query.boundingBox ||
           (fix.lon >= query.boundingBox[0] &&
@@ -167,7 +176,7 @@ export class BodsProvider implements DataProvider {
     url.searchParams.set('operatorRef', 'TFLO');
     if (bounds) url.searchParams.set('boundingBox', bounds);
     try {
-      const response = await this.fetcher(url.toString());
+      const response = await this.fetcher(url.toString(), { signal: AbortSignal.timeout(this.timeoutMs) });
       if (response.status === 401 || response.status === 403)
         return {
           ok: false,
@@ -215,17 +224,17 @@ export interface BusArrival {
   timeToStation?: number | null;
 }
 /** A vehicle position and its matching arrivals. */
-export interface MergedBusFix {
+export interface MergedBusFix<A extends BusArrival = BusArrival> {
   vehicleId: string;
   fix?: VehicleFix;
-  arrivals: BusArrival[];
+  arrivals: A[];
   timeToStation?: number;
   agreement: 'consistent' | 'divergent' | 'unmatched';
 }
 const normalize = (value: string): string => value.toUpperCase().replace(/[^A-Z0-9]/g, '');
 /** Join TfL arrivals and BODS fixes by vehicle registration. */
-export function mergeBusFixes(tflArrivals: BusArrival[], fixes: VehicleFix[]): MergedBusFix[] {
-  const vehicles = new Map<string, MergedBusFix>();
+export function mergeBusFixes<A extends BusArrival>(tflArrivals: A[], fixes: VehicleFix[]): MergedBusFix<A>[] {
+  const vehicles = new Map<string, MergedBusFix<A>>();
   for (const fix of fixes) {
     const id = normalize(fix.vehicleId);
     if (!id) continue;

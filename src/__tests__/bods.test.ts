@@ -4,6 +4,8 @@ import { inspect } from 'util';
 import TflClient from '../index';
 import { BodsProvider, mergeBusFixes, parseBodsXml } from '../providers/bods';
 
+afterEach(() => jest.restoreAllMocks());
+
 const xml = readFileSync(join(__dirname, 'fixtures/bods.xml'), 'utf8');
 
 test('parses recorded activities and skips malformed items', () => {
@@ -31,7 +33,6 @@ test('shares requests and filters stale fixes', async () => {
   expect(fetcher).toHaveBeenCalledTimes(1);
   expect(first.ok && first.data.map((f) => f.vehicleId)).toEqual(['LV23DJF']);
   expect(second.ok && second.data.map((f) => f.lineId)).toEqual(['83']);
-  jest.restoreAllMocks();
 });
 
 test('joins positions and arrivals by normalized vehicle registration', () => {
@@ -105,4 +106,41 @@ test.each([true, false])('keeps the key private after a request (success: %s)', 
     expect(output).not.toContain(key);
   }
   log.mockRestore();
+});
+
+
+test('returns stale when every fix is old, but accepts an empty feed', async () => {
+  const fixes = parseBodsXml(xml);
+  const now = Math.max(...fixes.map((f) => f.recordedAt)) + 1000;
+  jest.spyOn(Date, 'now').mockReturnValue(now);
+  const provider = new BodsProvider({ apiKey: 'x', staleAfterMs: 999, fetch: async () => new Response(xml) });
+  expect(await provider.vehiclePositions({ mode: 'bus' })).toMatchObject({ ok: false, issue: { kind: 'stale', ageMs: 1000 } });
+  const empty = new BodsProvider({ apiKey: 'x', fetch: async () => new Response('<Siri/>') });
+  expect(await empty.vehiclePositions({ mode: 'bus' })).toMatchObject({ ok: true, data: [] });
+});
+
+test('aborts a slow request and releases the in-flight guard', async () => {
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(0);
+  const fetcher: typeof fetch = async (_url, init) => new Promise((_resolve, reject) => {
+    init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+  });
+  const provider = new BodsProvider({ apiKey: 'x', timeoutMs: 10, fetch: fetcher });
+  expect(await provider.vehiclePositions({ mode: 'bus', boundingBox: [0, 0, 1, 1] })).toMatchObject({ ok: false, issue: { kind: 'unavailable' } });
+  clock.mockReturnValue(5001);
+  expect(await provider.vehiclePositions({ mode: 'bus', boundingBox: [1, 1, 2, 2] })).toMatchObject({ ok: false, issue: { kind: 'unavailable' } });
+});
+
+test('reads CDATA and preserves arrival types', () => {
+  const cdata = xml.replace('LV23DJF', '<![CDATA[LV23DJF]]>');
+  expect(parseBodsXml(cdata)[0].vehicleId).toBe('LV23DJF');
+  const merged = mergeBusFixes([{ vehicleId: 'LV23DJF', extra: 42 }], parseBodsXml(xml));
+  const extra: number = merged[0].arrivals[0].extra;
+  expect(extra).toBe(42);
+});
+
+test('rejects invalid bounding boxes', async () => {
+  const provider = new BodsProvider({ apiKey: 'x' });
+  for (const boundingBox of [[NaN, 0, 1, 1], [2, 0, 1, 1]] as [number, number, number, number][]) {
+    expect(await provider.vehiclePositions({ mode: 'bus', boundingBox })).toMatchObject({ ok: false, issue: { kind: 'unavailable' } });
+  }
 });
