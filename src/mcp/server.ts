@@ -1,7 +1,7 @@
-import { SourceRegistry } from '../providers';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { createInterface } from 'readline';
+import { SourceRegistry } from '../providers';
 import TflClient from '../index';
 import {
   DocsError,
@@ -114,7 +114,7 @@ const annotate = (title: string, openWorldHint: boolean): Pick<ToolDefinition, '
 });
 
 const TOOLS: ToolDefinition[] = [
-  { name: 'get_data_sources', ...annotate('Data sources', false), description: 'List optional data source status.', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
+  { name: 'get_data_sources', ...annotate('Data sources', false), description: 'List optional data sources and their set-up state. This MCP server has no provider credentials, so BODS is reported as not set up. To set it up in the library, pass new BodsProvider({ apiKey }) to TflClient providers; see https://github.com/ghcpuman902/tfl-ts/blob/main/docs/PROVIDERS.md.', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
   {
     name: 'get_supported_modes',
     ...annotate('Supported transport modes', false),

@@ -66,12 +66,17 @@ export const DOC_PAGE_MAX_LIMIT = 200;
  * never from developer-only files like `LLM_context.md` or `.cursor/skills/`.
  */
 export const DOC_MANIFEST: DocEntry[] = [
-  { id: 'docs/PROVIDERS.md', path: 'docs/PROVIDERS.md', title: 'Optional data providers', audience: 'Provider users' },
   {
     id: 'CLAUDE.md',
     path: 'CLAUDE.md',
     title: 'Agent quick start',
     audience: 'Any coding agent — start here',
+  },
+  {
+    id: 'docs/PROVIDERS.md',
+    path: 'docs/PROVIDERS.md',
+    title: 'Optional data providers',
+    audience: 'Provider users',
   },
   {
     id: 'AGENTS.md',

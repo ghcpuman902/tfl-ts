@@ -82,7 +82,7 @@ describe('TflMcpServer', () => {
       method: 'tools/list',
     });
 
-    const result = response?.result as { tools: Array<{ name: string; inputSchema?: Record<string, unknown> }> };
+    const result = response?.result as { tools: Array<{ name: string; description?: string; inputSchema?: Record<string, unknown> }> };
     expect(result.tools.map((tool) => tool.name)).toEqual([
       'get_data_sources',
       'get_supported_modes',
@@ -93,6 +93,10 @@ describe('TflMcpServer', () => {
       'get_arrivals',
       'plan_journey',
     ]);
+    const sources = result.tools.find((tool) => tool.name === 'get_data_sources');
+    expect(sources?.description).toContain('not set up');
+    expect(sources?.description).toContain('new BodsProvider({ apiKey })');
+    expect(sources?.description).toContain('docs/PROVIDERS.md');
     const status = result.tools.find((tool) => tool.name === 'get_line_status');
     expect(status?.inputSchema?.anyOf).toEqual([
       { required: ['lineIds'] },
