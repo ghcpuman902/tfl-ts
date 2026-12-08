@@ -53,14 +53,11 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Tag matches package.json and server.json
+      - name: Versions and release tag aligned
         env:
           TAG: ${{ github.event.release.tag_name }}
         run: |
-          V=$(node -p "require('./package.json').version")
-          test "v$V" = "$TAG"
-          test "$(node -p "require('./server.json').version")" = "$V"
-          test "$(node -p "require('./server.json').packages[0].version")" = "$V"
+          pnpm exec ts-node script/checkVersion.ts --tag="$TAG"
 
       - name: Lint
         run: pnpm run lint

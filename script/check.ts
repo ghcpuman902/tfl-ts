@@ -3,12 +3,13 @@ import path from 'path';
 
 const ROOT = path.join(__dirname, '..');
 
-const TARGETS = ['generated', 'station-sequences', 'station-hubs', 'stops', 'bundle', 'drift'] as const;
+const TARGETS = ['version', 'generated', 'station-sequences', 'station-hubs', 'stops', 'bundle', 'drift'] as const;
 type Target = (typeof TARGETS)[number];
 
-const DEFAULT_TARGETS: Target[] = ['generated', 'station-sequences', 'station-hubs', 'stops', 'bundle'];
+const DEFAULT_TARGETS: Target[] = ['version', 'generated', 'station-sequences', 'station-hubs', 'stops', 'bundle'];
 
 const TARGET_SCRIPTS: Record<Target, string> = {
+  version: 'script/checkVersion.ts',
   generated: 'script/checkGenerated.ts',
   'station-sequences': 'script/checkStationSequences.ts',
   'station-hubs': 'script/checkStationHubs.ts',

@@ -2,26 +2,47 @@
 
 ## 2.18.0 — 2026-12-08
 
-### Optional data providers: `tfl-ts/providers`
+### Optional data providers and live bus GPS
 
-TfL stays the source for arrivals. Other sources are opt-in providers that you switch on with your own credentials, and a missing optional credential never throws.
+tfl-ts can now read sources beyond the TfL Unified API. Each one is an opt-in provider at its own entry point, switched on with your own credentials. TfL stays the source for arrivals, and a missing optional credential never throws.
 
-- `tfl-ts/providers` (cjs, esm, types): the provider types (`DataProvider`, `ProviderDescriptor`, `SourceIssue`, `ProviderHealth`, `ProviderResult`, `VehicleFix`), `SourceRegistry`, `ProviderError` and `MissingCredentialsError` (both extend `TflError`).
-- `TflClient` takes an optional `providers: DataProvider[]`. `client.sources.list()` returns secret-free descriptors, `await client.sources.status()` reports each source (a source without credentials is `unavailable` with `missing-credentials`, including where to get a key), and `await client.sources.vehiclePositions({ mode: 'bus' })` returns a `ProviderResult` instead of throwing.
+The first provider is live bus GPS from the Bus Open Data Service (Department for Transport): every London bus's position, about every 10 s, joined to TfL's arrival times per vehicle.
+
+```ts
+import TflClient from 'tfl-ts';
+import { BodsProvider, mergeBusFixes } from 'tfl-ts/providers/bods';
+
+const tfl = new TflClient({
+  providers: [new BodsProvider({ apiKey: myBodsKey })],
+});
+
+const gps = await tfl.sources.vehiclePositions({ mode: 'bus', lineIds: ['24'] });
+if (gps.ok) {
+  const arrivals = await tfl.line.getArrivals({ lineIds: ['24'] });
+  const buses = mergeBusFixes(arrivals, gps.data); // position from GPS, time from TfL
+} else {
+  console.log(gps.issue); // e.g. missing-credentials, with where to get a free key
+}
+```
+
+**`tfl-ts/providers`** (cjs, esm, types)
+- `client.sources.list()` returns secret-free descriptors. `await client.sources.status()` reports each source; one without credentials is `unavailable` with `missing-credentials` and a sign-up link, so a UI can say what is missing. `await client.sources.vehiclePositions()` returns a `ProviderResult` instead of throwing.
+- `TflClient` takes an optional `providers: DataProvider[]`.
+- Types `DataProvider`, `ProviderDescriptor`, `SourceIssue`, `ProviderHealth`, `ProviderResult` and `VehicleFix`, plus `SourceRegistry`, `ProviderError` and `MissingCredentialsError` (both extend `TflError`).
 - MCP: new read-only tool `get_data_sources`.
 - Docs: `docs/PROVIDERS.md`.
 
-### Bus GPS: `tfl-ts/providers/bods`
+**`tfl-ts/providers/bods`**
+- `BodsProvider({ apiKey })`: your own free BODS key, passed explicitly (no env fallback). The key never appears in results, issues or errors. BODS sends no CORS headers, so in a browser the provider reports `unsupported-runtime` rather than failing obscurely.
+- `parseBodsXml`: a dependency-free SIRI-VM parser. Routes come from `PublishedLineName`, because BODS `LineRef` is an internal number.
+- Keeps to the BODS limit of one request every 5 s: quick repeat calls share one request, and a different bounding box inside the window returns `rate-limited` with `retryAfterMs`. Fixes older than 120 s are dropped by default (`staleAfterMs`).
+- `mergeBusFixes(arrivals, fixes)`: joins per vehicle (TfL `vehicleId` and BODS `VehicleRef` are both the registration) and marks each bus `consistent`, `divergent` or `unmatched`.
+- The main entry does not include the parser; still no runtime dependencies.
 
-- `BodsProvider({ apiKey })` reads TfL bus positions from the Bus Open Data Service (DfT) with your own free key. The key is passed explicitly (there is no env fallback) and never appears in results, issues or errors. BODS sends no CORS headers, so in a browser the provider reports `unsupported-runtime`.
-- Dependency-free SIRI-VM parser (`parseBodsXml`). Routes come from `PublishedLineName`; BODS `LineRef` is an internal number.
-- Honours the BODS consumer limit of one request every 5 s: quick repeat calls share one request, and a different bounding box inside the window returns `rate-limited` with `retryAfterMs`. Fixes older than 120 s are dropped by default (`staleAfterMs`).
-- `mergeBusFixes(arrivals, fixes)` joins TfL arrivals and GPS per vehicle (TfL `vehicleId` and BODS `VehicleRef` are both the registration), giving position from GPS, time from TfL, and `consistent`, `divergent` or `unmatched`.
+### Also in this release
 
-### Package
-
-- `docs/design/bundle-*.json` (frozen bundle measurements) no longer ship in the tarball.
-- The main entry does not include the BODS parser.
+- **Version alignment check.** `pnpm run check` now fails if `package.json`, `server.json` and the top CHANGELOG entry disagree, and the release workflow checks the release tag against them before publishing.
+- **Packaging.** `docs/design/bundle-*.json` (frozen bundle measurements) no longer ship in the tarball.
 
 ## 2.17.1 — 2026-11-28
 
