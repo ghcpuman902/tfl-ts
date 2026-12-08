@@ -91,6 +91,7 @@
     "docs/REALTIME.md",
     "docs/COUNTDOWN.md",
     "docs/design/",
+    "!docs/design/bundle-*.json",
     "examples/",
     "CHANGELOG.md",
     "CLAUDE.md",
