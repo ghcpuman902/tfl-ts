@@ -1,5 +1,28 @@
 # Changelog
 
+## 2.18.0 — 2026-12-08
+
+### Optional data providers: `tfl-ts/providers`
+
+TfL stays the source for arrivals. Other sources are opt-in providers that you switch on with your own credentials, and a missing optional credential never throws.
+
+- `tfl-ts/providers` (cjs, esm, types): the provider types (`DataProvider`, `ProviderDescriptor`, `SourceIssue`, `ProviderHealth`, `ProviderResult`, `VehicleFix`), `SourceRegistry`, `ProviderError` and `MissingCredentialsError` (both extend `TflError`).
+- `TflClient` takes an optional `providers: DataProvider[]`. `client.sources.list()` returns secret-free descriptors, `await client.sources.status()` reports each source (a source without credentials is `unavailable` with `missing-credentials`, including where to get a key), and `await client.sources.vehiclePositions({ mode: 'bus' })` returns a `ProviderResult` instead of throwing.
+- MCP: new read-only tool `get_data_sources`.
+- Docs: `docs/PROVIDERS.md`.
+
+### Bus GPS: `tfl-ts/providers/bods`
+
+- `BodsProvider({ apiKey })` reads TfL bus positions from the Bus Open Data Service (DfT) with your own free key. The key is passed explicitly (there is no env fallback) and never appears in results, issues or errors. BODS sends no CORS headers, so in a browser the provider reports `unsupported-runtime`.
+- Dependency-free SIRI-VM parser (`parseBodsXml`). Routes come from `PublishedLineName`; BODS `LineRef` is an internal number.
+- Honours the BODS consumer limit of one request every 5 s: quick repeat calls share one request, and a different bounding box inside the window returns `rate-limited` with `retryAfterMs`. Fixes older than 120 s are dropped by default (`staleAfterMs`).
+- `mergeBusFixes(arrivals, fixes)` joins TfL arrivals and GPS per vehicle (TfL `vehicleId` and BODS `VehicleRef` are both the registration), giving position from GPS, time from TfL, and `consistent`, `divergent` or `unmatched`.
+
+### Package
+
+- `docs/design/bundle-*.json` (frozen bundle measurements) no longer ship in the tarball.
+- The main entry does not include the BODS parser.
+
 ## 2.17.1 — 2026-11-28
 
 ### MCP serverInfo.version
