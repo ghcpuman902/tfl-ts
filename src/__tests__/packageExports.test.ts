@@ -15,6 +15,8 @@ describe('package exports', () => {
     expect(pkg.sideEffects).toBe(false);
     expect(pkg.exports['.']).toBeDefined();
     expect(pkg.exports['./ui']).toBeDefined();
+    expect(pkg.exports['./providers']).toBeDefined();
+    expect(pkg.exports['./providers/bods']).toBeDefined();
     expect(pkg.exports['./meta']).toBeDefined();
     expect(pkg.exports['./meta/stops']).toBeDefined();
     expect(pkg.exports['./meta/stops/build']).toBeDefined();

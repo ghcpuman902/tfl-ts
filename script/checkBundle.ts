@@ -34,6 +34,8 @@ const assertExports = (): void => {
   for (const key of [
     '.',
     './ui',
+    './providers',
+    './providers/bods',
     './meta',
     './meta/stops',
     './meta/stops/build',

@@ -55,6 +55,6 @@ npx tfl-ts docs grep -i STATION_HUBS
 
 ## Deeper docs
 
-Shipped with the package (`tfl docs cat` / MCP `docs` read): [CLAUDE.md](./CLAUDE.md), [docs/agent.md](docs/agent.md), [docs/mcp.md](docs/mcp.md), [examples/README.md](examples/README.md), [ERROR.md](ERROR.md).
+Shipped with the package (`tfl docs cat` / MCP `docs` read): [CLAUDE.md](./CLAUDE.md), [docs/agent.md](docs/agent.md), [docs/mcp.md](docs/mcp.md), [docs/PROVIDERS.md](docs/PROVIDERS.md), [examples/README.md](examples/README.md), [ERROR.md](ERROR.md).
 
 Repo only: [LLM_context.md](LLM_context.md), [.cursor/skills/tfl-ts-maintainer/SKILL.md](.cursor/skills/tfl-ts-maintainer/SKILL.md).

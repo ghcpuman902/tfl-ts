@@ -15,15 +15,18 @@ import { Occupancy } from './occupancy';
 import { Place } from './place';
 import { TravelTimes } from './travelTimes';
 import { Realtime } from './realtime';
+import { SourceRegistry, type DataProvider } from './providers';
 import {
   TflError,
   TflConfigError,
   TflErrorHandler,
 } from './errors';
 
+/** Configures the TfL client. */
 export interface TflClientConfig {
   appId?: string;
   appKey?: string;
+  providers?: DataProvider[];
   timeout?: number;
   maxRetries?: number;
   retryDelay?: number;
@@ -55,6 +58,7 @@ const warnIfAppIdProvided = (appId?: string): void => {
   console.warn(APP_ID_NOTICE);
 };
 
+/** Provides access to the TfL API and configured providers. */
 export class TflClient {
   private readonly http: TflHttpClient;
   private readonly config: ResolvedClientConfig;
@@ -64,6 +68,7 @@ export class TflClient {
    * This escape hatch always stays available even before friendly wrappers exist.
    */
   public readonly raw: RawClient;
+  public readonly sources: SourceRegistry;
 
   private _realtime?: Realtime;
   private _line?: Line;
@@ -101,6 +106,7 @@ export class TflClient {
 
     this.http = new TflHttpClient(this.config);
     this.raw = new RawClient(this.http);
+    this.sources = new SourceRegistry(config?.providers);
   }
 
   get realtime(): Realtime {

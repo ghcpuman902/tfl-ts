@@ -73,6 +73,12 @@ export const DOC_MANIFEST: DocEntry[] = [
     audience: 'Any coding agent — start here',
   },
   {
+    id: 'docs/PROVIDERS.md',
+    path: 'docs/PROVIDERS.md',
+    title: 'Optional data providers',
+    audience: 'Provider users',
+  },
+  {
     id: 'AGENTS.md',
     path: 'AGENTS.md',
     title: 'Cross-tool agent quick start',

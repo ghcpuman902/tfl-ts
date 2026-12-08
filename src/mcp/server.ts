@@ -1,6 +1,7 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { createInterface } from 'readline';
+import { SourceRegistry } from '../providers';
 import TflClient from '../index';
 import {
   DocsError,
@@ -113,6 +114,7 @@ const annotate = (title: string, openWorldHint: boolean): Pick<ToolDefinition, '
 });
 
 const TOOLS: ToolDefinition[] = [
+  { name: 'get_data_sources', ...annotate('Data sources', false), description: 'List optional data sources and their set-up state. This MCP server has no provider credentials, so BODS is reported as not set up. To set it up in the library, pass new BodsProvider({ apiKey }) to TflClient providers; see https://github.com/ghcpuman902/tfl-ts/blob/main/docs/PROVIDERS.md.', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
   {
     name: 'get_supported_modes',
     ...annotate('Supported transport modes', false),
@@ -640,6 +642,7 @@ export class TflMcpServer {
   }
 
   private async executeTool(name: string, input: Record<string, unknown>): Promise<unknown> {
+    if (name === 'get_data_sources') return new SourceRegistry().status();
     if (name === 'get_supported_modes') {
       const modes = Modes.map((mode) => mode.modeName);
       return {
@@ -889,7 +892,7 @@ export class TflMcpServer {
     throw new McpError(
       'TFL_MCP_UNKNOWN_TOOL',
       `Unknown tool: ${name}`,
-      'Call tools/list. Valid tools: get_supported_modes, resolve_line_id, docs, resolve_stop_id, get_line_status, get_arrivals, plan_journey.',
+      'Call tools/list. Valid tools: get_data_sources, get_supported_modes, resolve_line_id, docs, resolve_stop_id, get_line_status, get_arrivals, plan_journey.',
     );
   }
 

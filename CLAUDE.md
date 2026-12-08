@@ -26,6 +26,7 @@ This file and the shipped docs below are readable offline once the package is in
 | [README.md](README.md) | Humans and agents installing the package | Install, examples, MCP snippet |
 | [.claude/skills/tfl-ts/SKILL.md](.claude/skills/tfl-ts/SKILL.md) | Package consumers | Usage patterns, gotchas, copy-paste examples |
 | [docs/agent.md](docs/agent.md) | AI agents | Full module reference, caching, Next.js patterns |
+| [docs/PROVIDERS.md](docs/PROVIDERS.md) | Provider users | BODS setup, options and attribution |
 | [docs/mcp.md](docs/mcp.md) | MCP users | Local server setup, compact responses, caching, rate limits |
 | [docs/design/agent-friendly-cli.md](docs/design/agent-friendly-cli.md) | Maintainers | Why `tfl docs`, `AGENTS.md`, and MCP `docs` exist |
 | [docs/design/evals.md](docs/design/evals.md) | Maintainers | Why `pnpm run eval` is a rate, not a Jest gate |
