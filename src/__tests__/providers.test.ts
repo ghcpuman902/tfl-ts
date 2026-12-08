@@ -59,3 +59,24 @@ test('listed descriptors cannot change provider routing', async () => {
   expect(Object.isFrozen(BODS_DESCRIPTOR)).toBe(true);
   expect(Object.isFrozen(BODS_DESCRIPTOR.credentials.configKeys)).toBe(true);
 });
+
+test('a throwing first matching provider returns unavailable without fallback', async () => {
+  const fallback = jest.fn();
+  const provider = {
+    descriptor: { ...BODS_DESCRIPTOR, id: 'first' },
+    health: async () => ({ status: 'ok' as const }),
+    vehiclePositions: async (): Promise<never> => { throw new Error('failure'); },
+  };
+  const sources = new SourceRegistry([provider, { ...provider, descriptor: { ...provider.descriptor, id: 'second' }, vehiclePositions: fallback }]);
+  expect(await sources.vehiclePositions({ mode: 'bus' })).toEqual({ ok: false, issue: { kind: 'unavailable', providerId: 'first', name: provider.descriptor.name } });
+  expect(fallback).not.toHaveBeenCalled();
+});
+
+test('duplicate provider IDs keep the first provider', async () => {
+  const provider = { descriptor: { ...BODS_DESCRIPTOR, id: 'custom' }, health: async () => ({ status: 'ok' as const }) };
+  const second = { ...provider, health: jest.fn() };
+  const sources = new SourceRegistry([provider, second]);
+  expect(sources.list().filter((item) => item.id === 'custom')).toHaveLength(1);
+  expect((await sources.status()).find((item) => item.providerId === 'custom')?.health.status).toBe('ok');
+  expect(second.health).not.toHaveBeenCalled();
+});

@@ -106,8 +106,11 @@ Object.freeze(BODS_DESCRIPTOR);
 /** Registry of optional data providers. */
 export class SourceRegistry {
   private readonly providers: DataProvider[];
+  /** Duplicate provider IDs are ignored after the first occurrence. */
   constructor(providers: DataProvider[] = []) {
-    this.providers = providers;
+    this.providers = providers.filter((provider, index) =>
+      providers.findIndex((other) => other.descriptor.id === provider.descriptor.id) === index
+    );
   }
   list(): ProviderDescriptor[] {
     return [
@@ -159,11 +162,18 @@ export class SourceRegistry {
       })
     );
   }
+  /** Query the first matching provider; failures do not fall back to another provider. */
   async vehiclePositions(query: VehiclePositionsQuery): Promise<ProviderResult<VehicleFix[]>> {
     const provider = this.providers.find(
       (p) => p.descriptor.coverage.includes(query.mode) && p.vehiclePositions
     );
-    if (provider?.vehiclePositions) return provider.vehiclePositions(query);
+    if (provider?.vehiclePositions) {
+      try {
+        return await provider.vehiclePositions(query);
+      } catch {
+        return { ok: false, issue: { kind: 'unavailable', providerId: provider.descriptor.id, name: provider.descriptor.name } };
+      }
+    }
     if (query.mode === 'bus')
       return {
         ok: false,
