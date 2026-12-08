@@ -1,5 +1,7 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
+import { inspect } from 'util';
+import TflClient from '../index';
 import { BodsProvider, mergeBusFixes, parseBodsXml } from '../providers/bods';
 
 const xml = readFileSync(join(__dirname, 'fixtures/bods.xml'), 'utf8');
@@ -86,4 +88,21 @@ test('handles network errors without exposing the key', async () => {
   const result = await provider.vehiclePositions({ mode: 'bus' });
   expect(result).toMatchObject({ ok: false, issue: { kind: 'unavailable' } });
   expect(JSON.stringify(result)).not.toContain(key);
+});
+
+
+test.each([true, false])('keeps the key private after a request (success: %s)', async (success) => {
+  const key = 'sk-test-secret-key';
+  const provider = new BodsProvider({ apiKey: key, fetch: async (): Promise<Response> => {
+    if (!success) throw new Error(key);
+    return new Response('<Siri/>');
+  } });
+  const client = new TflClient({ appKey: 'x', providers: [provider] });
+  const result = await client.sources.vehiclePositions({ mode: 'bus' });
+  const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+  console.log(client);
+  for (const output of [JSON.stringify(client.sources), JSON.stringify(provider), inspect(client, { depth: 10 }), inspect(provider, { depth: 10 }), JSON.stringify(result), inspect(log.mock.calls, { depth: 10 })]) {
+    expect(output).not.toContain(key);
+  }
+  log.mockRestore();
 });

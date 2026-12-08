@@ -73,7 +73,7 @@ export interface BodsOptions {
 /** Fetch and filter BODS bus positions. */
 export class BodsProvider implements DataProvider {
   readonly descriptor = BODS_DESCRIPTOR;
-  private readonly apiKey: string;
+  readonly #apiKey: string;
   private readonly staleAfterMs: number;
   private readonly fetcher: typeof fetch;
   private lastStarted = -Infinity;
@@ -81,12 +81,12 @@ export class BodsProvider implements DataProvider {
   private bounds?: string;
   private inFlight = false;
   constructor(options: BodsOptions) {
-    this.apiKey = options.apiKey;
+    this.#apiKey = options.apiKey;
     this.staleAfterMs = options.staleAfterMs ?? 120000;
     this.fetcher = options.fetch ?? globalThis.fetch;
   }
   async health(): Promise<ProviderHealth> {
-    if (!this.apiKey)
+    if (!this.#apiKey)
       return {
         status: 'unavailable',
         issue: {
@@ -163,7 +163,7 @@ export class BodsProvider implements DataProvider {
   }
   private async request(bounds?: string): Promise<ProviderResult<VehicleFix[]>> {
     const url = new URL('https://data.bus-data.dft.gov.uk/api/v1/datafeed/');
-    url.searchParams.set('api_key', this.apiKey);
+    url.searchParams.set('api_key', this.#apiKey);
     url.searchParams.set('operatorRef', 'TFLO');
     if (bounds) url.searchParams.set('boundingBox', bounds);
     try {
