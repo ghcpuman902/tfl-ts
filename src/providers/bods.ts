@@ -22,10 +22,13 @@ function decode(value: string): string {
       : match;
   });
 }
-function field(xml: string, name: string): string | undefined {
-  const match = new RegExp(
-    `<(?:(?:[\\w.-]+):)?${name}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/(?:(?:[\\w.-]+):)?${name}\\s*>`
-  ).exec(xml);
+const fieldNames = ['VehicleRef', 'PublishedLineName', 'Latitude', 'Longitude', 'RecordedAtTime', 'Bearing', 'DestinationName', 'OperatorRef', 'DirectionRef'] as const;
+type FieldName = typeof fieldNames[number];
+const fieldPatterns = Object.fromEntries(fieldNames.map((name) => [name, new RegExp(
+  `<(?:(?:[\\w.-]+):)?${name}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/(?:(?:[\\w.-]+):)?${name}\\s*>`
+)])) as Record<FieldName, RegExp>;
+function field(xml: string, name: FieldName): string | undefined {
+  const match = fieldPatterns[name].exec(xml);
   return match ? match[1].trim().replace(/<!\[CDATA\[([\s\S]*?)\]\]>|([^<]+)/g, (_match, cdata: string | undefined, text: string | undefined) => cdata ?? decode(text ?? '')) : undefined;
 }
 /** Parse BODS vehicle activities into position fixes. */
