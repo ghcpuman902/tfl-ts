@@ -28,12 +28,13 @@ if (gps.ok) {
 **`tfl-ts/providers`** (cjs, esm, types)
 - `client.sources.list()` returns secret-free descriptors. `await client.sources.status()` reports each source; one without credentials is `unavailable` with `missing-credentials` and a sign-up link, so a UI can say what is missing. `await client.sources.vehiclePositions()` returns a `ProviderResult` instead of throwing.
 - `TflClient` takes an optional `providers: DataProvider[]`.
-- Types `DataProvider`, `ProviderDescriptor`, `SourceIssue`, `ProviderHealth`, `ProviderResult` and `VehicleFix`, plus `SourceRegistry`.
+- Types `DataProvider`, `ProviderDescriptor`, `SourceIssue`, `ProviderHealth`, `ProviderResult`, `VehicleFix`, `VehiclePositionsQuery`, `CredentialSpec`, `TravelMode`, and `SourceStatus`, plus `SourceRegistry` and `BODS_DESCRIPTOR`.
 - MCP: new read-only tool `get_data_sources`.
 - Docs: `docs/PROVIDERS.md`.
 
 **`tfl-ts/providers/bods`**
 - `BodsProvider({ apiKey })`: your own free BODS key, passed explicitly (no env fallback). The key never appears in results, issues or errors. BODS sends no CORS headers, so in a browser the provider reports `unsupported-runtime` rather than failing obscurely.
+- Types `BodsOptions`, `MergedBusFix`, and `BusArrival`, plus `BODS_DESCRIPTOR`.
 - `parseBodsXml`: a dependency-free SIRI-VM parser. Routes come from `PublishedLineName`, because BODS `LineRef` is an internal number.
 - Keeps to the BODS limit of one request every 5 s: quick repeat calls share one request, and a different bounding box inside the window returns `rate-limited` with `retryAfterMs`. Fixes older than 120 s are dropped by default (`staleAfterMs`).
 - `mergeBusFixes(arrivals, fixes)`: joins per vehicle (TfL `vehicleId` and BODS `VehicleRef` are both the registration) and marks each bus `consistent`, `divergent` or `unmatched`.

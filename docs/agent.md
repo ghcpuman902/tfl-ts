@@ -18,6 +18,8 @@ client.raw.<tag>.<method>()             ← escape hatch (all 84 REST endpoints)
 client.realtime.pollArrivals()          ← REST polling helper
 ```
 
+The `tfl-ts/utils/ui` subpath exports UI utility functions.
+
 ## Static metadata vs live API
 
 ### Static (bundled — no network, no credentials for reads)
@@ -564,4 +566,3 @@ Use this when your context has been compacted mid-session and you no longer have
 - [MIGRATION-v2.md](./MIGRATION-v2.md) — v1 → v2 migration
 - [REALTIME.md](./REALTIME.md) — polling vs push
 
-The `tfl-ts/utils/ui` subpath exports UI utility functions.
