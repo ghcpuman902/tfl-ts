@@ -22,6 +22,7 @@ import {
   TflErrorHandler,
 } from './errors';
 
+/** Configures the TfL client. */
 export interface TflClientConfig {
   appId?: string;
   appKey?: string;
@@ -57,6 +58,7 @@ const warnIfAppIdProvided = (appId?: string): void => {
   console.warn(APP_ID_NOTICE);
 };
 
+/** Provides access to the TfL API and configured providers. */
 export class TflClient {
   private readonly http: TflHttpClient;
   private readonly config: ResolvedClientConfig;
