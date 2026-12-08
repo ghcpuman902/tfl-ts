@@ -12,9 +12,9 @@ import { BodsProvider, mergeBusFixes } from 'tfl-ts/providers/bods';
 
 const client = new TflClient({
   appKey: 'your-tfl-key',
-  providers: [new BodsProvider({ apiKey: 'your-bods-key' })],
+  providers: [new BodsProvider({ apiKey: process.env.BODS_API_KEY ?? '' })],
 });
-const arrivals: { vehicleId: string; lineId: string; timeToStation: number }[] = [];
+const arrivals = await client.line.getArrivals({ lineIds: ['83'] });
 const result = await client.sources.vehiclePositions({ mode: 'bus', lineIds: ['83'] });
 if (result.ok) {
   const buses = mergeBusFixes(arrivals, result.data);
@@ -22,9 +22,16 @@ if (result.ok) {
 }
 ```
 
-Supply the BODS key directly from your own code; no environment fallback is used. BODS does not allow browser cross-origin requests, so browser calls return an `unsupported-runtime` issue. The provider coalesces requests within five seconds and filters positions older than two minutes by default. Set `staleAfterMs` to change the cutoff. A bounding box is `[minLon, minLat, maxLon, maxLat]`. If a cached bounded request cannot cover a different query during the interval, the result reports `rate-limited` with the remaining `retryAfterMs`. The join keeps TfL predictions and BODS positions per vehicle; mismatched route names are marked divergent.
+Read `BODS_API_KEY` in your own server code as shown above; the library never reads that variable. The key travels in the BODS `api_key` query string. A custom `fetch`, proxy or HTTP logger can record it, so configure them not to log URLs.
 
-`BodsProvider` takes `apiKey` (required), `staleAfterMs` (default 120000), and an optional `fetch` implementation. Keep the key in your own server environment or code. The provider does not log it or put it in issues or errors. It has no environment fallback.
+BODS does not allow browser cross-origin requests, so browser calls return an `unsupported-runtime` issue. Keep one `BodsProvider` per process: its five-second request guard is per instance. Each request downloads the whole TfL bus feed (several MB) unless a bounding box is given. A bounding box is `[minLon, minLat, maxLon, maxLat]`. If a cached bounded request cannot cover a different query during the interval, the result reports `rate-limited` with `retryAfterMs`. The join keeps TfL predictions and BODS positions per vehicle; mismatched route names are marked divergent.
+
+| Option | Description |
+|--------|-------------|
+| `apiKey` | Required BODS API key. |
+| `staleAfterMs` | Maximum age of a fix, default 120000 ms. |
+| `timeoutMs` | Request timeout, default 15000 ms. |
+| `fetch` | Optional custom fetch implementation. |
 
 Issues have these kinds:
 
@@ -32,7 +39,7 @@ Issues have these kinds:
 - `invalid-credentials`: BODS returned HTTP 401 or 403.
 - `unsupported-runtime`: a browser attempted a BODS request; BODS does not provide CORS access.
 - `rate-limited`: BODS returned HTTP 429, or a different bounded query cannot reuse a request within five seconds. `retryAfterMs` gives the wait.
-- `stale`: a provider reports data age in `ageMs`. BODS instead filters stale fixes from successful results.
+- `stale`: all returned fixes are older than the cutoff; `ageMs` is the age of the freshest fix.
 - `no-coverage`: no source supports the requested mode.
 - `unavailable`: the request failed or returned another unsuccessful HTTP status.
 

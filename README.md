@@ -385,4 +385,3 @@ MIT. Not affiliated with Transport for London.
 
 Use `tfl-ts/providers` for provider types and `tfl-ts/providers/bods` for bus positions from the Bus Open Data Service. See [the providers guide](docs/PROVIDERS.md) for setup, credentials and attribution.
 
-UI helpers are also available from `tfl-ts/utils/ui`.

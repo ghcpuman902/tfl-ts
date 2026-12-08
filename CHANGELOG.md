@@ -6,7 +6,7 @@
 
 tfl-ts can now read sources beyond the TfL Unified API. Each one is an opt-in provider at its own entry point, switched on with your own credentials. TfL stays the source for arrivals, and a missing optional credential never throws.
 
-The first provider is live bus GPS from the Bus Open Data Service (Department for Transport): every London bus's position, about every 10 s, joined to TfL's arrival times per vehicle.
+The first provider is live bus GPS from the Bus Open Data Service (Department for Transport): London bus positions joined to TfL's arrival times per vehicle. Each request downloads the whole TfL bus feed (several MB) unless you provide a bounding box.
 
 ```ts
 import TflClient from 'tfl-ts';
