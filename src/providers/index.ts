@@ -1,14 +1,7 @@
-import { TflError } from '../errors';
-
 /** Identifier for a data provider. */
 export type ProviderId = string;
 /** Data a provider can supply. */
-export type Capability =
-  | 'arrivals'
-  | 'vehicle-positions'
-  | 'movements'
-  | 'berth-steps'
-  | 'segment-times';
+export type Capability = 'arrivals' | 'vehicle-positions';
 /** Transport mode supported by a provider. */
 export type TravelMode =
   | 'bus'
@@ -32,10 +25,10 @@ export interface CredentialSpec {
 export interface ProviderDescriptor {
   id: ProviderId;
   name: string;
-  role: 'primary' | 'reference';
+  role: 'reference';
   capabilities: Capability[];
   coverage: TravelMode[];
-  runtime: 'any' | 'node-only' | 'relay-required';
+  runtime: 'any' | 'node-only';
   credentials: CredentialSpec;
   minIntervalMs: number;
   licence: { name: string; url: string; attribution: string };
@@ -80,25 +73,6 @@ export interface DataProvider {
   descriptor: ProviderDescriptor;
   health(): Promise<ProviderHealth>;
   vehiclePositions?(query: VehiclePositionsQuery): Promise<ProviderResult<VehicleFix[]>>;
-}
-/** Error carrying a provider issue. */
-export class ProviderError extends TflError {
-  constructor(public readonly issue: SourceIssue) {
-    super(`Provider ${issue.providerId}: ${issue.kind}`);
-    this.name = 'ProviderError';
-  }
-}
-/** Error indicating that provider credentials are missing. */
-export class MissingCredentialsError extends ProviderError {
-  constructor(descriptor: ProviderDescriptor) {
-    super({
-      kind: 'missing-credentials',
-      providerId: descriptor.id,
-      name: descriptor.name,
-      credentials: descriptor.credentials,
-    });
-    this.name = 'MissingCredentialsError';
-  }
 }
 /** Metadata for the Bus Open Data Service provider. */
 export const BODS_DESCRIPTOR: ProviderDescriptor = {

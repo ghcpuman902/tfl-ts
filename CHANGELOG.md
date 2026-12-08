@@ -28,7 +28,7 @@ if (gps.ok) {
 **`tfl-ts/providers`** (cjs, esm, types)
 - `client.sources.list()` returns secret-free descriptors. `await client.sources.status()` reports each source; one without credentials is `unavailable` with `missing-credentials` and a sign-up link, so a UI can say what is missing. `await client.sources.vehiclePositions()` returns a `ProviderResult` instead of throwing.
 - `TflClient` takes an optional `providers: DataProvider[]`.
-- Types `DataProvider`, `ProviderDescriptor`, `SourceIssue`, `ProviderHealth`, `ProviderResult` and `VehicleFix`, plus `SourceRegistry`, `ProviderError` and `MissingCredentialsError` (both extend `TflError`).
+- Types `DataProvider`, `ProviderDescriptor`, `SourceIssue`, `ProviderHealth`, `ProviderResult` and `VehicleFix`, plus `SourceRegistry`.
 - MCP: new read-only tool `get_data_sources`.
 - Docs: `docs/PROVIDERS.md`.
 
