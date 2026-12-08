@@ -9,7 +9,7 @@ try {
   const current = exportSurface(root);
   const diff = compare(exportSurface(previousPackage(dir)), current);
   const failures: string[] = [];
-  for (const label of [...diff.added, ...diff.changed]) {
+  for (const label of [...diff.added, ...diff.modified]) {
     const [entry, name] = label.split(': ');
     if (!current[entry][name].documented) failures.push(`${label}: missing TSDoc`);
   }
