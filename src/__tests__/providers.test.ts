@@ -46,3 +46,16 @@ test('supplied providers take precedence and the BODS stub remains available', a
     ok: false, issue: { kind: 'missing-credentials', providerId: 'bods' },
   });
 });
+
+test('listed descriptors cannot change provider routing', async () => {
+  const custom = {
+    descriptor: { ...BODS_DESCRIPTOR, id: 'custom', coverage: ['bus' as const] },
+    health: async () => ({ status: 'ok' as const }),
+    vehiclePositions: jest.fn().mockResolvedValue({ ok: true, data: [], providerId: 'custom', asOf: 1, attribution: '' }),
+  };
+  const sources = new SourceRegistry([custom]);
+  sources.list()[0].coverage.length = 0;
+  expect((await sources.vehiclePositions({ mode: 'bus' })).ok).toBe(true);
+  expect(Object.isFrozen(BODS_DESCRIPTOR)).toBe(true);
+  expect(Object.isFrozen(BODS_DESCRIPTOR.credentials.configKeys)).toBe(true);
+});

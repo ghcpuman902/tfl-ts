@@ -97,6 +97,12 @@ export const BODS_DESCRIPTOR: ProviderDescriptor = {
     attribution: 'Bus location data from the Bus Open Data Service (Department for Transport).',
   },
 };
+Object.freeze(BODS_DESCRIPTOR.capabilities);
+Object.freeze(BODS_DESCRIPTOR.coverage);
+Object.freeze(BODS_DESCRIPTOR.credentials.configKeys);
+Object.freeze(BODS_DESCRIPTOR.credentials);
+Object.freeze(BODS_DESCRIPTOR.licence);
+Object.freeze(BODS_DESCRIPTOR);
 /** Registry of optional data providers. */
 export class SourceRegistry {
   private readonly providers: DataProvider[];
@@ -105,7 +111,13 @@ export class SourceRegistry {
   }
   list(): ProviderDescriptor[] {
     return [
-      ...this.providers.map((p) => p.descriptor),
+      ...this.providers.map(({ descriptor }) => ({
+        ...descriptor,
+        capabilities: [...descriptor.capabilities],
+        coverage: [...descriptor.coverage],
+        credentials: { ...descriptor.credentials, configKeys: [...descriptor.credentials.configKeys] },
+        licence: { ...descriptor.licence },
+      })),
       ...(!this.providers.some((p) => p.descriptor.id === 'bods') ? [BODS_DESCRIPTOR] : []),
     ];
   }

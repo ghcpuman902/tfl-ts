@@ -144,3 +144,14 @@ test('rejects invalid bounding boxes', async () => {
     expect(await provider.vehiclePositions({ mode: 'bus', boundingBox })).toMatchObject({ ok: false, issue: { kind: 'unavailable' } });
   }
 });
+
+test('listed BODS metadata cannot disable the request guard', async () => {
+  const { SourceRegistry } = await import('../providers');
+  const fetcher = jest.fn(async () => new Response('<Siri/>'));
+  const provider = new BodsProvider({ apiKey: 'x', fetch: fetcher });
+  const descriptor = new SourceRegistry([provider]).list()[0];
+  descriptor.minIntervalMs = 0;
+  await provider.vehiclePositions({ mode: 'bus' });
+  await provider.vehiclePositions({ mode: 'bus' });
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
