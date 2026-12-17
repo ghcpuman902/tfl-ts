@@ -1,5 +1,6 @@
 import { LINE_STATION_SEQUENCES } from '../src/generated/meta/StationSequence';
-import { STATION_HUB_LIST, STATION_HUBS } from '../src/generated/meta/StationHubs';
+import { STATION_HUB_ALIASES, STATION_HUB_LIST, STATION_HUBS } from '../src/generated/meta/StationHubs';
+import { stationCoverageFailures } from './lib/stationCoverage';
 
 const expectedStationIds = new Set<string>();
 for (const sequence of Object.values(LINE_STATION_SEQUENCES)) {
@@ -10,7 +11,12 @@ for (const sequence of Object.values(LINE_STATION_SEQUENCES)) {
   }
 }
 
-const failures: string[] = [];
+const failures: string[] = [...stationCoverageFailures()];
+
+for (const [alias, target] of Object.entries(STATION_HUB_ALIASES)) {
+  if (!STATION_HUBS[target]) failures.push(`${alias}: alias target ${target} has no hub`);
+  if (STATION_HUBS[alias] !== STATION_HUBS[target]) failures.push(`${alias}: alias not indexed to its target hub`);
+}
 
 if (STATION_HUB_LIST.length === 0) {
   failures.push('STATION_HUB_LIST is empty');

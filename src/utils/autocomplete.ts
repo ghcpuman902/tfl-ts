@@ -16,7 +16,7 @@ export type AutocompleteString<T extends string> = T | (string & {});
 
 export type ModeName = ModesList[number]['modeName'];
 export type ServiceType = ServiceTypesList[number];
-export type TflLineId = LinesList[number]['id'];
+export type TflLineId = LinesList[number]['id'] | import('../generated/meta/RetiredIds').RetiredLineId;
 
 /**
  * Slug-style line IDs for IntelliSense (tube, DLR, rail, river, …).

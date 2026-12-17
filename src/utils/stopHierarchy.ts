@@ -10,6 +10,12 @@ import type { StationHubInfo } from '../generated/meta/StationHubs';
  * `south-western-railway`) can be mapped here for topology but never return
  * live predictions; TfL's Arrivals API only covers tube, DLR, tram,
  * Overground, and Elizabeth line.
+ *
+ * Look the hub up through resolveStationId so a live id TfL has swapped
+ * (for example an access-area id) still finds its station.
+ * @example
+ * const hub = STATION_HUBS[resolveStationId(stopId)];
+ * const pollId = hub ? resolveArrivalsStopId(hub, 'windrush') : undefined;
  */
 export const resolveArrivalsStopId = (
   hub: StationHubInfo,

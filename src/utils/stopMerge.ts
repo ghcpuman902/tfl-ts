@@ -15,6 +15,7 @@
  */
 
 import { STATION_HUBS } from '../generated/meta/StationHubs';
+import { resolveStationId } from '../stationAliases';
 import type { LiveStopHit, StopRow } from '../stops/types';
 import {
   isBoardableBusStopId,
@@ -107,6 +108,9 @@ const rowFromLiveHit = (hit: LiveStopHit, id: string): StopRow => {
   return row;
 };
 
+const isUnknownStation = (row: StopRow, hubs: MergeLiveOptions['hubs'] & object): boolean =>
+  row.kind === 'station' && !hubs[resolveStationId(row.id)] && !(row.hubId && hubs[resolveStationId(row.hubId)]);
+
 /**
  * Merge live hits into the instant list. See the module notes for the rules.
  * Returns `instant` itself when the merge changes nothing.
@@ -122,7 +126,10 @@ export const mergeLiveResults = (
   options: MergeLiveOptions = {},
 ): StopRow[] => {
   const hubs = options.hubs ?? STATION_HUBS;
-  const hubKey = (id: string): string => hubs[id]?.hubId ?? id;
+  const hubKey = (id: string): string => {
+    const resolved = resolveStationId(id);
+    return hubs[resolved]?.hubId ?? hubs[id]?.hubId ?? resolved;
+  };
 
   const rows = [...instant];
   const byId = new Map<string, number>();
@@ -144,6 +151,7 @@ export const mergeLiveResults = (
     const position = exact ?? (isBusHit(hit, id) ? undefined : stationByHub.get(hubKey(id)));
     if (position === undefined) {
       const row = rowFromLiveHit(hit, id);
+      if (isUnknownStation(row, hubs)) row.unknown = true;
       byId.set(id, rows.length);
       rows.push(row);
       changed = true;

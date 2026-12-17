@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { readFileSync } from 'fs';
 import path from 'path';
 import ts from 'typescript';
@@ -42,12 +43,52 @@ function breaks(old: ExportInfo, current: ExportInfo): boolean {
   const required = !!current.isInterface && Object.entries(current.members).some(([key, member]) => !old.members?.[key] && !member.optional);
   return lost || required;
 }
-export function compare(before: Surface, after: Surface): { added: string[]; removed: string[]; changed: string[]; modified: string[] } {
+
+/** Splits `export type X = A | B;` into its top-level union members, or null when it is not a plain union alias. */
+export function unionMembers(signature: string): string[] | null {
+  const match = /^export type \w+ = (.+);$/.exec(signature);
+  if (!match) return null;
+  const parts: string[] = [];
+  let depth = 0, quote = '', start = 0;
+  const body = match[1].replace(/^\|\s*/, '');
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i];
+    if (quote) { if (c === quote && body[i - 1] !== '\\') quote = ''; continue; }
+    if (c === '"' || c === "'") quote = c;
+    else if ('<({['.includes(c)) depth++;
+    else if ('>)}]'.includes(c)) depth--;
+    else if (c === '|' && depth === 0) { parts.push(body.slice(start, i).trim()); start = i + 1; }
+  }
+  parts.push(body.slice(start).trim());
+  return parts;
+}
+
+interface ApiCompat { dataExports: string[]; reviewed: { export: string; signatureHash: string; reason: string }[] }
+export const loadCompat = (): ApiCompat => JSON.parse(readFileSync(path.join(__dirname, '..', 'data', 'apiCompat.json'), 'utf8')) as ApiCompat;
+export const signatureHash = (signature: string): string => createHash('sha256').update(signature).digest('hex').slice(0, 16);
+
+/**
+ * Data-only changes stay compatible: generated data constants (listed in apiCompat.json) and
+ * union aliases that only gain members. Removing a member, or any other change, still breaks.
+ */
+function compatible(name: string, label: string, old: ExportInfo, current: ExportInfo, compat: ApiCompat): boolean {
+  if (compat.dataExports.includes(name)) return true;
+  const before = unionMembers(old.signature), after = unionMembers(current.signature);
+  if (before && after && before.every((member) => after.includes(member))) return true;
+  return compat.reviewed.some((entry) => entry.export === label && entry.signatureHash === signatureHash(current.signature));
+}
+
+export function compare(before: Surface, after: Surface, compat: ApiCompat = loadCompat()): { added: string[]; removed: string[]; changed: string[]; modified: string[] } {
   const added: string[] = [], removed: string[] = [], changed: string[] = [], modified: string[] = [];
   for (const entry of new Set([...Object.keys(before), ...Object.keys(after)])) {
     for (const name of new Set([...Object.keys(before[entry] ?? {}), ...Object.keys(after[entry] ?? {})])) {
       const old = before[entry]?.[name], current = after[entry]?.[name], label = `${entry}: ${name}`;
-      if (!old) added.push(label); else if (!current) removed.push(label); else if (old.signature !== current.signature) { modified.push(label); if (breaks(old, current)) changed.push(label); }
+      if (!old) added.push(label);
+      else if (!current) removed.push(label);
+      else if (old.signature !== current.signature) {
+        modified.push(label);
+        if (breaks(old, current) && !compatible(name, label, old, current, compat)) changed.push(label);
+      }
     }
   }
   return { added, removed, changed, modified };

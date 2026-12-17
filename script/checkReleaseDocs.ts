@@ -1,6 +1,6 @@
 import { readFileSync, readdirSync } from 'fs';
 import path from 'path';
-import { compare, exportSurface } from './lib/exportSurface';
+import { compare, exportSurface, loadCompat } from './lib/exportSurface';
 import { cleanup, root, temporaryDirectory } from './lib/pack';
 import { previousPackage } from './lib/previous';
 
@@ -9,8 +9,11 @@ try {
   const current = exportSurface(root);
   const diff = compare(exportSurface(previousPackage(dir)), current);
   const failures: string[] = [];
+  const { dataExports } = loadCompat();
   for (const label of [...diff.added, ...diff.modified]) {
     const [entry, name] = label.split(': ');
+    // A data refresh changes generated constants' contents, not their meaning.
+    if (!diff.added.includes(label) && dataExports.includes(name)) continue;
     if (!current[entry][name].documented) failures.push(`${label}: missing TSDoc`);
   }
   function documents(directory: string): string {

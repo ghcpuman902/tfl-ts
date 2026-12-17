@@ -1,0 +1,6 @@
+{
+  "$comment": "IDs TfL stopped publishing. checkPublishedIds requires every published ID that disappears from the data to be listed here with the date it went; --update regenerates src/generated/meta/RetiredIds.ts from this file.",
+  "lines": {},
+  "modes": {},
+  "stations": {}
+}

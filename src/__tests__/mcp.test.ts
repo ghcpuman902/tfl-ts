@@ -92,11 +92,16 @@ describe('TflMcpServer', () => {
       'get_line_status',
       'get_arrivals',
       'plan_journey',
+      'get_dock_ebikes',
     ]);
     const sources = result.tools.find((tool) => tool.name === 'get_data_sources');
     expect(sources?.description).toContain('not set up');
     expect(sources?.description).toContain('new BodsProvider({ apiKey })');
     expect(sources?.description).toContain('docs/PROVIDERS.md');
+    const eBikes = result.tools.find((tool) => tool.name === 'get_dock_ebikes');
+    expect(eBikes?.description).toContain('unofficial');
+    expect(eBikes?.description).toContain('Ask your user before setting allowUnofficialLyftSource');
+    expect((eBikes?.inputSchema?.properties as Record<string, { default?: unknown }>).allowUnofficialLyftSource.default).toBe(false);
     const status = result.tools.find((tool) => tool.name === 'get_line_status');
     expect(status?.inputSchema?.anyOf).toEqual([
       { required: ['lineIds'] },

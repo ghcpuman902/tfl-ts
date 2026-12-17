@@ -17,7 +17,8 @@ export type StationHubInfo = {
   lineMemberIds: Readonly<Record<string, string>>;
 };
 
-export const STATION_HUBS_GENERATED_AT = "2026-08-15T11:36:55.631Z";
+/** Date (YYYY-MM-DD) of the TfL fetch behind STATION_HUB_LIST. Only changes when the data does. */
+export const STATION_HUBS_GENERATED_AT = "2026-08-15";
 
 export const STATION_HUB_LIST: readonly StationHubInfo[] = [
   {
@@ -10415,6 +10416,14 @@ export const STATION_HUB_LIST: readonly StationHubInfo[] = [
   }
 ];
 
+/**
+ * Live StopPoint id → bundled member id, for ids TfL swapped (an access area such as
+ * `9100NWCRELL1` matched to its hub by ICS code). `STATION_HUBS` indexes these keys too.
+ */
+export const STATION_HUB_ALIASES: Readonly<Record<string, string>> = {
+  "9100NWCRELL1": "910GNWCRELL"
+};
+
 const indexHubs = (hubs: readonly StationHubInfo[]): Readonly<Record<string, StationHubInfo>> => {
   const index: Record<string, StationHubInfo> = {};
   for (const hub of hubs) {
@@ -10422,6 +10431,10 @@ const indexHubs = (hubs: readonly StationHubInfo[]): Readonly<Record<string, Sta
     for (const member of hub.members) {
       index[member.id] = hub;
     }
+  }
+  for (const [alias, memberId] of Object.entries(STATION_HUB_ALIASES)) {
+    const hub = index[memberId];
+    if (hub && !index[alias]) index[alias] = hub;
   }
   return index;
 };

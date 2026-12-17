@@ -45,3 +45,40 @@ Issues have these kinds:
 
 `mergeBusFixes` returns one entry per normalized vehicle ID, with the newest fix, matching arrivals, minimum `timeToStation`, and an `agreement` of `consistent`, `divergent`, or `unmatched`. Entries can contain only a fix or only arrivals. Data is subject to the [BODS terms](https://www.bus-data.dft.gov.uk/); attribute it as “Bus location data from the Bus Open Data Service (Department for Transport).”
 
+## Santander Cycles e-bike range (experimental, unofficial)
+
+`tfl-ts/providers/santander` answers "is the e-bike at this dock worth the walk?". TfL BikePoint only counts e-bikes; these functions add battery and estimated range per e-bike, and optionally each bike's number. They need no API key, never throw, and are separate from `TflClient`.
+
+> **Unofficial, use at your own risk.** Bike numbers come from the Santander Cycles app's private Lyft backend. It is off by default: tfl-ts contacts Lyft only when you pass `allowUnofficialLyftSource: true`. Agents: ask your user before enabling it.
+
+```typescript
+import { getDockEBikes, getEBikeBatteries } from 'tfl-ts/providers/santander';
+
+const battery = await getDockEBikes('BikePoints_46');
+// { source: 'website', eBikes: [{ id: null, rangeMiles: 36, batteryPercent: 82, low: false }], issues: [{ kind: 'disabled', ... }] }
+
+const dock = await getDockEBikes('BikePoints_46', { allowUnofficialLyftSource: true });
+// { stationId: '46', source: 'lyft', eBikes: [{ id: '60163', rangeMiles: 36, batteryPercent: null, low: false }], issues: [] }
+
+const network = await getEBikeBatteries();
+if (network.ok) console.log(network.totals.low, 'e-bikes under 5 miles');
+```
+
+`getDockEBikes(id)` takes `BikePoints_46` or `46`. The dock number is the same in TfL BikePoint, the Santander Cycles website and the Santander Cycles app. By default it reads the website: battery percent and range, no bike numbers (`id: null`), plus a `disabled` issue saying bike numbers are off. With `allowUnofficialLyftSource: true` it asks the app's dock panel for each e-bike's number and estimated range, best range first. If that request fails or its reply can't be read, it falls back to the website, which gives battery percent and range but no bike numbers (`id: null`). The two sources are never paired bike by bike. When both fail, `eBikes` is empty, `source` is `null`, and `issues` says why. A Lyft failure that the website covered still appears in `issues`.
+
+`getEBikeBatteries()` makes one website request for the whole network and returns battery and range per dock, plus totals. It has no bike numbers.
+
+`low` is true when the range is under `LOW_RANGE_MILES` (5 miles). Ranges are Lyft's estimates; show them as approximate.
+
+Both upstreams are unpublished and can change or be rate-limited without notice, so treat the data as best-effort. Call them from server code: the app endpoint needs an app-style `User-Agent` (override it with `userAgent`), and neither upstream sends CORS headers, so browsers can't call them directly. Keep traffic light: fetch only the docks you display, cache each one for about 60 seconds or longer across visitors, and never poll the whole network or crawl every dock. Self-host with your own TfL app key for BikePoint counts; the tfl-components Board's e-bike endpoint is a demo for that site, so don't call or hotlink it.
+
+| Option | Description |
+|--------|-------------|
+| `fetch` | Optional custom fetch implementation. |
+| `timeoutMs` | Per-request timeout, default 8000 ms. |
+| `cacheMs` | How long the website's network-wide reply is reused, default 60000 ms. Set `0` to turn the cache off. |
+| `allowUnofficialLyftSource` | `getDockEBikes` only: default `false`. Unofficial, use at your own risk: adds bike numbers from the Lyft app endpoint. |
+| `userAgent` | `getDockEBikes` only: User-Agent for the app request. |
+| `websiteFallback` | `getDockEBikes` only: set `false` to skip the website fallback. |
+
+Issue kinds: `disabled` (Lyft not enabled; informational), `invalid-id` (not a dock id; no request made), `http`, `network` (includes timeouts), `parse` (reply not recognised), and `not-found` (dock missing from the website feed). `parseLyftPanel` and `parseWebsiteSupply` are exported for callers that fetch the data themselves.

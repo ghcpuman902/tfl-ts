@@ -35,4 +35,9 @@ export type {
   TflMode,
   TflServiceType,
   TflDirection,
+  OpenLineId,
+  OpenModeName,
+  OpenStaticLineId,
 } from './metaTables';
+export type { RetiredLineId } from './generated/meta/RetiredIds';
+export { STATION_ID_ALIASES, resolveStationId, isKnownStationId } from './stationAliases';

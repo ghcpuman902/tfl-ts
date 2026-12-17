@@ -36,6 +36,7 @@ const assertExports = (): void => {
     './ui',
     './providers',
     './providers/bods',
+    './providers/santander',
     './meta',
     './meta/stops',
     './meta/stops/build',

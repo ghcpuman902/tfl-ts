@@ -20,7 +20,7 @@ Register at [api-portal.tfl.gov.uk](https://api-portal.tfl.gov.uk/), subscribe t
 }
 ```
 
-The process communicates over stdio. It does not open a network port or send credentials anywhere except the official TfL API.
+The process communicates over stdio. It does not open a network port. Your TfL key is sent only to the official TfL API. The `get_dock_ebikes` tool contacts the Santander Cycles website (no key) and, only when the caller sets `allowUnofficialLyftSource`, an unofficial Lyft app endpoint.
 
 ## How the process starts
 
@@ -49,8 +49,11 @@ Environment variables the running server actually reads:
 | `get_line_status` | Yes | 60 seconds |
 | `get_arrivals` | Yes | 15 seconds |
 | `plan_journey` | Yes | 2 minutes |
+| `get_dock_ebikes` | Yes (Santander Cycles, not TfL) | 60 seconds |
 
-Every tool has a `title` and annotations `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`. `openWorldHint` is `false` for the three offline tools and `true` for the four that call TfL.
+Every tool has a `title` and annotations `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`. `openWorldHint` is `false` for the four offline tools and `true` for the five that make network calls.
+
+`get_dock_ebikes` reads e-bike battery and range at a Santander Cycles dock and needs no TfL key. Its `allowUnofficialLyftSource` argument (default `false`) also asks an unofficial Lyft app endpoint for bike numbers. That is use at your own risk, so agents should ask their user before setting it. See [PROVIDERS.md](PROVIDERS.md).
 
 The server has no resources or prompts. `resources/list`, `resources/templates/list` and `prompts/list` return empty arrays.
 

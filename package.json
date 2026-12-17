@@ -78,6 +78,11 @@
       "types": "./dist/cjs/providers/bods.d.ts",
       "import": "./dist/esm/providers/bods.js",
       "require": "./dist/cjs/providers/bods.js"
+    },
+    "./providers/santander": {
+      "types": "./dist/cjs/providers/santander.d.ts",
+      "import": "./dist/esm/providers/santander.js",
+      "require": "./dist/cjs/providers/santander.js"
     }
   },
   "files": [

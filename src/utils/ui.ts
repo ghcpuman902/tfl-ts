@@ -46,7 +46,8 @@ export {
 export type { CurrentStatusOptions, LineStatusLike, StatusKind } from './lineStatus';
 
 // Types
-export type LineId = (typeof import('../generated/meta/Line').Lines)[number]['id'];
+/** Line ids tfl-ts knows about, including retired ones. Use OpenLineId for values from TfL at runtime. */
+export type LineId = (typeof import('../generated/meta/Line').Lines)[number]['id'] | import('../generated/meta/RetiredIds').RetiredLineId;
 export type SeverityLevel = number; // Use number to match generated API types
 export type SeverityDescription = (typeof import('../generated/meta/Meta').Severity)[number]['description'];
 
