@@ -3,7 +3,10 @@ import fs from 'fs';
 import path from 'path';
 import { LINE_STATION_SEQUENCES } from '../src/generated/meta/StationSequence';
 import type { StationHubInfo, StationHubMember } from '../src/generated/meta/StationHubs';
+import { STATION_ID_ALIASES } from '../src/stationAliases';
 import { normalizeLineId } from '../src/utils/ui';
+import { stableGeneratedAt } from './lib/generatedHeader';
+import { renderStationHubs } from './lib/renderStationHubs';
 
 config();
 
@@ -27,6 +30,7 @@ type RawStop = {
   fullName?: string;
   stopType?: string;
   placeType?: string;
+  icsCode?: string;
   modes?: string[];
   lines?: RawLineRef[];
   hubNaptanCode?: string;
@@ -314,36 +318,30 @@ const mergeHubs = (
     .sort((a, b) => (a.hubId ?? a.members[0]?.id ?? '').localeCompare(b.hubId ?? b.members[0]?.id ?? ''));
 };
 
-const render = (hubs: StationHubInfo[]): string =>
-  `// Generated from TfL StopPoint hub data. Do not edit by hand.\n` +
-  `// Static topology only: hub membership and per-line arrival StopPoint ids; no operational state.\n` +
-  `// Regenerate with: pnpm run generate -- --only=station-hubs\n\n` +
-  `export type StationHubMember = {\n` +
-  `  id: string;\n` +
-  `  name: string;\n` +
-  `  stopType: string;\n` +
-  `  modes: readonly string[];\n` +
-  `  lines: readonly string[];\n` +
-  `};\n\n` +
-  `export type StationHubInfo = {\n` +
-  `  hubId?: string;\n` +
-  `  hubName?: string;\n` +
-  `  members: readonly StationHubMember[];\n` +
-  `  lineMemberIds: Readonly<Record<string, string>>;\n` +
-  `};\n\n` +
-  `export const STATION_HUBS_GENERATED_AT = ${JSON.stringify(new Date().toISOString())};\n\n` +
-  `export const STATION_HUB_LIST: readonly StationHubInfo[] = ${JSON.stringify(hubs, null, 2)};\n\n` +
-  `const indexHubs = (hubs: readonly StationHubInfo[]): Readonly<Record<string, StationHubInfo>> => {\n` +
-  `  const index: Record<string, StationHubInfo> = {};\n` +
-  `  for (const hub of hubs) {\n` +
-  `    if (hub.hubId) index[hub.hubId] = hub;\n` +
-  `    for (const member of hub.members) {\n` +
-  `      index[member.id] = hub;\n` +
-  `    }\n` +
-  `  }\n` +
-  `  return index;\n` +
-  `};\n\n` +
-  `export const STATION_HUBS: Readonly<Record<string, StationHubInfo>> = indexHubs(STATION_HUB_LIST);\n`;
+/**
+ * A parentless 9100… access area (TfL sometimes lists one in a route sequence
+ * instead of the station) has no hub of its own. Attach it to the station that
+ * shares its ICS code, as an alias, instead of shipping a hub-less singleton.
+ * Unmatched ones stay as they are and fail checkStationHubs.
+ */
+const matchAccessAreasByIcs = (
+  fetched: Array<{ queriedId: string; stop: RawStop }>
+): { kept: Array<{ queriedId: string; stop: RawStop }>; aliases: Record<string, string> } => {
+  const stationByIcs = new Map<string, string>();
+  for (const { queriedId, stop } of fetched) {
+    if (!stop.icsCode || isDroppedType(stop.stopType)) continue;
+    if (!stationByIcs.has(stop.icsCode)) stationByIcs.set(stop.icsCode, queriedId);
+  }
+  const aliases: Record<string, string> = {};
+  const kept = fetched.filter(({ queriedId, stop }) => {
+    const parentless = queriedId.startsWith('9100') && !stop.hubNaptanCode && isDroppedType(stop.stopType);
+    const target = parentless && stop.icsCode ? stationByIcs.get(stop.icsCode) : undefined;
+    if (!target || target === queriedId) return true;
+    aliases[queriedId] = target;
+    return false;
+  });
+  return { kept, aliases };
+};
 
 const unwrapStop = (payload: RawStop | RawStop[]): RawStop => {
   if (Array.isArray(payload)) {
@@ -372,8 +370,15 @@ const main = async (): Promise<void> => {
   });
   process.stdout.write('\n');
 
-  const hubs = mergeHubs(fetched, sequenceIds, linesByStation, nameByStation);
-  const content = render(hubs);
+  const { kept, aliases } = matchAccessAreasByIcs(fetched);
+  const hubs = mergeHubs(kept, sequenceIds, linesByStation, nameByStation);
+  const memberIds = new Set(hubs.flatMap((hub) => hub.members.map((member) => member.id)));
+  for (const [alias, target] of Object.entries(STATION_ID_ALIASES)) {
+    if (memberIds.has(target)) aliases[alias] = target;
+  }
+  const content = stableGeneratedAt(OUTPUT_PATH, 'STATION_HUBS_GENERATED_AT', (generatedAt) =>
+    renderStationHubs(hubs, aliases, generatedAt)
+  );
   const temporaryPath = `${OUTPUT_PATH}.tmp`;
   fs.mkdirSync(path.dirname(OUTPUT_PATH), { recursive: true });
   fs.writeFileSync(temporaryPath, content);

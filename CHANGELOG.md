@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased — planned 2.19.0
+
+### Data churn resilience
+
+TfL data drifting away from the bundled snapshot no longer throws, drops rows or breaks types. Bundled metadata is a hint; live data wins.
+
+**Added**
+- `resolveStationId(id)`, `isKnownStationId(id)` and `STATION_ID_ALIASES` (from `tfl-ts` and `tfl-ts/meta`). They map ids TfL has swapped to the bundled station and pass unknown ids through. The first alias is windrush's New Cross access area `9100NWCRELL1` → `910GNWCRELL`. `STATION_HUBS` also indexes alias ids.
+- Open aliases `OpenLineId`, `OpenModeName` and `OpenStaticLineId` (`Known | (string & {})`). Use them for values that come from TfL at runtime. The closed `TflLineId`, `ModeName` and `StaticLineId` are unchanged; they will become open in a future major release, with a migration guide.
+- `RetiredLineId`, a deprecated union of line ids TfL has stopped publishing. `TflLineId` includes it, so code that names a retired line keeps compiling. It is empty today.
+- `StopRow.unknown`: `mergeLiveResults` sets it on live-only station rows whose id is not in the bundled data. The row keeps TfL's name.
+
+**Changed**
+- `journey.validateOptions` now reports unknown modes in a new `warnings` array instead of `errors`, so `isValid` stays `true` for a mode TfL added after this release. This is a minor behaviour fix. Missing `from`/`to` and other invalid options are still errors.
+- `mergeLiveResults` and the shared-track helpers resolve station ids through `resolveStationId`, so a live hit at a swapped id merges into its bundled station.
+- Windrush static data uses TfL's current name, "New Cross Station", and its ordered routes. Ordered routes on every line are sorted deterministically, so the generated file only changes when the data changes.
+- Generated timestamps are dates only, and a regenerate keeps the previous date when nothing else changed.
+
+**Release gate**
+- `pnpm check` adds `published-ids`: an append-only ledger of every published line, mode and station id. An id that disappears fails the check until it is recorded in `script/data/retiredIds.json`, which keeps it as a deprecated type member.
+- The station-sequence and station-hub checks fail when a line station has no hub or no member serving that line, so a hub-less access area can't ship.
+- The API diff treats changes to generated data constants, and union aliases that only gain members, as compatible. A routine data refresh can ship as a patch or minor release.
+
 ## 2.18.0 — 2026-12-08
 
 ### Optional data providers and live bus GPS

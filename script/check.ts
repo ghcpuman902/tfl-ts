@@ -3,10 +3,10 @@ import path from 'path';
 
 const ROOT = path.join(__dirname, '..');
 
-const TARGETS = ['version', 'generated', 'station-sequences', 'station-hubs', 'stops', 'bundle', 'drift'] as const;
+const TARGETS = ['version', 'generated', 'station-sequences', 'station-hubs', 'stops', 'published-ids', 'bundle', 'drift'] as const;
 type Target = (typeof TARGETS)[number];
 
-const DEFAULT_TARGETS: Target[] = ['version', 'generated', 'station-sequences', 'station-hubs', 'stops', 'bundle'];
+const DEFAULT_TARGETS: Target[] = ['version', 'generated', 'station-sequences', 'station-hubs', 'stops', 'published-ids', 'bundle'];
 
 const TARGET_SCRIPTS: Record<Target, string> = {
   version: 'script/checkVersion.ts',
@@ -14,6 +14,7 @@ const TARGET_SCRIPTS: Record<Target, string> = {
   'station-sequences': 'script/checkStationSequences.ts',
   'station-hubs': 'script/checkStationHubs.ts',
   stops: 'script/checkStops.ts',
+  'published-ids': 'script/checkPublishedIds.ts',
   bundle: 'script/checkBundle.ts',
   drift: 'script/checkDrift.ts',
 };

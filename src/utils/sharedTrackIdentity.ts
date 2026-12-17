@@ -1,5 +1,6 @@
 import { LINE_STATION_SEQUENCES } from '../generated/meta/StationSequence';
 import type { StaticLineId } from '../generated/meta/StationSequence';
+import { resolveStationId } from '../stationAliases';
 import { normalizeLineId } from './ui';
 import type { Prediction } from './arrivals';
 
@@ -141,7 +142,7 @@ export const resolveSharedTrackIdentity = (
     for (const row of rows) {
       const naptanId = row.naptanId?.trim();
       if (!naptanId) continue;
-      const exclusiveLine = stationToLine.get(naptanId);
+      const exclusiveLine = stationToLine.get(resolveStationId(naptanId));
       if (exclusiveLine) exclusiveHits.add(exclusiveLine);
     }
 

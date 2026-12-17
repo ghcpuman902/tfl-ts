@@ -1,0 +1,23 @@
+{
+  "$comment": "Read by script/lib/exportSurface.ts. dataExports: generated data constants whose literal contents change with TfL data; a change there is never breaking on its own, and removed IDs are caught by checkPublishedIds instead. reviewed: hand-checked compatible changes, pinned to the exact new signature by hash so a later edit is checked again.",
+  "dataExports": [
+    "Categories",
+    "DisruptionCategories",
+    "LINE_STATION_SEQUENCES",
+    "Lines",
+    "Modes",
+    "PlaceTypes",
+    "STATION_HUBS_GENERATED_AT",
+    "STATION_HUB_ALIASES",
+    "STATION_SEQUENCES_GENERATED_AT",
+    "SearchProviders",
+    "ServiceTypes",
+    "Severities",
+    "Severity",
+    "SeverityByMode",
+    "Sorts",
+    "StopTypes",
+    "modeMetadata"
+  ],
+  "reviewed": []
+}

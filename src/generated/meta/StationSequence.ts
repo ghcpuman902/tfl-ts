@@ -2,8 +2,13 @@
 // Static topology only: station identity, order, and branches; no operational state.
 // Regenerate with: pnpm run generate -- --only=station-sequences
 
-export const STATION_SEQUENCES_GENERATED_AT = "2026-11-19T08:53:08.815Z";
+/** Date (YYYY-MM-DD) of the TfL fetch behind LINE_STATION_SEQUENCES. Only changes when the data does. */
+export const STATION_SEQUENCES_GENERATED_AT = "2026-12-17";
 
+/**
+ * Static station order, branches and ordered routes per line, keyed by line id.
+ * A snapshot of TfL data: treat it as a hint and resolve live ids with resolveStationId.
+ */
 export const LINE_STATION_SEQUENCES = {
   "bakerloo": {
     "lineId": "bakerloo",
@@ -3303,22 +3308,6 @@ export const LINE_STATION_SEQUENCES = {
         ]
       },
       {
-        "name": "Stratford  &harr;  Canary Wharf ",
-        "direction": "outbound",
-        "serviceType": "Regular",
-        "stationIds": [
-          "940GZZDLSTD",
-          "940GZZDLPUD",
-          "940GZZDLBOW",
-          "940GZZDLDEV",
-          "940GZZDLLDP",
-          "940GZZDLALL",
-          "940GZZDLPOP",
-          "940GZZDLWIQ",
-          "940GZZDLCAN"
-        ]
-      },
-      {
         "name": "Stratford International  &harr;  Woolwich Arsenal ",
         "direction": "outbound",
         "serviceType": "Regular",
@@ -3335,6 +3324,22 @@ export const LINE_STATION_SEQUENCES = {
           "940GZZDLLCA",
           "940GZZDLKGV",
           "940GZZDLWLA"
+        ]
+      },
+      {
+        "name": "Stratford  &harr;  Canary Wharf ",
+        "direction": "outbound",
+        "serviceType": "Regular",
+        "stationIds": [
+          "940GZZDLSTD",
+          "940GZZDLPUD",
+          "940GZZDLBOW",
+          "940GZZDLDEV",
+          "940GZZDLLDP",
+          "940GZZDLALL",
+          "940GZZDLPOP",
+          "940GZZDLWIQ",
+          "940GZZDLCAN"
         ]
       },
       {
@@ -3946,22 +3951,6 @@ export const LINE_STATION_SEQUENCES = {
     ],
     "orderedRoutes": [
       {
-        "name": "Heathrow Terminal 4  &harr;  London Paddington ",
-        "direction": "inbound",
-        "serviceType": "Regular",
-        "stationIds": [
-          "910GHTRWTM4",
-          "910GHTRWAPT",
-          "910GHAYESAH",
-          "910GSTHALL",
-          "910GHANWELL",
-          "910GWEALING",
-          "910GEALINGB",
-          "910GACTONML",
-          "910GPADTON"
-        ]
-      },
-      {
         "name": "Heathrow Terminal 4  &harr;  Abbey Wood",
         "direction": "inbound",
         "serviceType": "Regular",
@@ -4021,11 +4010,11 @@ export const LINE_STATION_SEQUENCES = {
         ]
       },
       {
-        "name": "Heathrow Terminal 5  &harr;  London Paddington ",
+        "name": "Heathrow Terminal 4  &harr;  London Paddington ",
         "direction": "inbound",
         "serviceType": "Regular",
         "stationIds": [
-          "910GHTRWTM5",
+          "910GHTRWTM4",
           "910GHTRWAPT",
           "910GHAYESAH",
           "910GSTHALL",
@@ -4096,6 +4085,22 @@ export const LINE_STATION_SEQUENCES = {
         ]
       },
       {
+        "name": "Heathrow Terminal 5  &harr;  London Paddington ",
+        "direction": "inbound",
+        "serviceType": "Regular",
+        "stationIds": [
+          "910GHTRWTM5",
+          "910GHTRWAPT",
+          "910GHAYESAH",
+          "910GSTHALL",
+          "910GHANWELL",
+          "910GWEALING",
+          "910GEALINGB",
+          "910GACTONML",
+          "910GPADTON"
+        ]
+      },
+      {
         "name": "London Liverpool Street  &harr;  Shenfield ",
         "direction": "inbound",
         "serviceType": "Regular",
@@ -4143,29 +4148,6 @@ export const LINE_STATION_SEQUENCES = {
         ]
       },
       {
-        "name": "Reading  &harr;  London Paddington ",
-        "direction": "inbound",
-        "serviceType": "Regular",
-        "stationIds": [
-          "910GRDNGSTN",
-          "910GTWYFORD",
-          "910GMDNHEAD",
-          "910GTAPLOW",
-          "910GBNHAM",
-          "910GSLOUGH",
-          "910GLANGLEY",
-          "910GIVER",
-          "910GWDRYTON",
-          "910GHAYESAH",
-          "910GSTHALL",
-          "910GHANWELL",
-          "910GWEALING",
-          "910GEALINGB",
-          "910GACTONML",
-          "910GPADTON"
-        ]
-      },
-      {
         "name": "Reading  &harr;  Abbey Wood",
         "direction": "inbound",
         "serviceType": "Regular",
@@ -4195,6 +4177,29 @@ export const LINE_STATION_SEQUENCES = {
           "910GCUSTMHS",
           "910GWOLWXR",
           "910GABWDXR"
+        ]
+      },
+      {
+        "name": "Reading  &harr;  London Paddington ",
+        "direction": "inbound",
+        "serviceType": "Regular",
+        "stationIds": [
+          "910GRDNGSTN",
+          "910GTWYFORD",
+          "910GMDNHEAD",
+          "910GTAPLOW",
+          "910GBNHAM",
+          "910GSLOUGH",
+          "910GLANGLEY",
+          "910GIVER",
+          "910GWDRYTON",
+          "910GHAYESAH",
+          "910GSTHALL",
+          "910GHANWELL",
+          "910GWEALING",
+          "910GEALINGB",
+          "910GACTONML",
+          "910GPADTON"
         ]
       },
       {
@@ -6914,35 +6919,6 @@ export const LINE_STATION_SEQUENCES = {
         ]
       },
       {
-        "name": "Edgware  &harr;  Battersea Power Station ",
-        "direction": "inbound",
-        "serviceType": "Regular",
-        "stationIds": [
-          "940GZZLUEGW",
-          "940GZZLUBTK",
-          "940GZZLUCND",
-          "940GZZLUHCL",
-          "940GZZLUBTX",
-          "940GZZLUGGN",
-          "940GZZLUHTD",
-          "940GZZLUBZP",
-          "940GZZLUCFM",
-          "940GZZLUCTN",
-          "940GZZLUMTC",
-          "940GZZLUEUS",
-          "940GZZLUWRR",
-          "940GZZLUGDG",
-          "940GZZLUTCR",
-          "940GZZLULSQ",
-          "940GZZLUCHX",
-          "940GZZLUEMB",
-          "940GZZLUWLO",
-          "940GZZLUKNG",
-          "940GZZNEUGST",
-          "940GZZBPSUST"
-        ]
-      },
-      {
         "name": "Edgware  &harr;  Morden  via Charing Cross",
         "direction": "inbound",
         "serviceType": "Regular",
@@ -6978,6 +6954,35 @@ export const LINE_STATION_SEQUENCES = {
           "940GZZLUCSD",
           "940GZZLUSWN",
           "940GZZLUMDN"
+        ]
+      },
+      {
+        "name": "Edgware  &harr;  Battersea Power Station ",
+        "direction": "inbound",
+        "serviceType": "Regular",
+        "stationIds": [
+          "940GZZLUEGW",
+          "940GZZLUBTK",
+          "940GZZLUCND",
+          "940GZZLUHCL",
+          "940GZZLUBTX",
+          "940GZZLUGGN",
+          "940GZZLUHTD",
+          "940GZZLUBZP",
+          "940GZZLUCFM",
+          "940GZZLUCTN",
+          "940GZZLUMTC",
+          "940GZZLUEUS",
+          "940GZZLUWRR",
+          "940GZZLUGDG",
+          "940GZZLUTCR",
+          "940GZZLULSQ",
+          "940GZZLUCHX",
+          "940GZZLUEMB",
+          "940GZZLUWLO",
+          "940GZZLUKNG",
+          "940GZZNEUGST",
+          "940GZZBPSUST"
         ]
       },
       {
@@ -7020,36 +7025,6 @@ export const LINE_STATION_SEQUENCES = {
         ]
       },
       {
-        "name": "High Barnet  &harr;  Battersea Power Station ",
-        "direction": "inbound",
-        "serviceType": "Regular",
-        "stationIds": [
-          "940GZZLUHBT",
-          "940GZZLUTAW",
-          "940GZZLUWOP",
-          "940GZZLUWFN",
-          "940GZZLUFYC",
-          "940GZZLUEFY",
-          "940GZZLUHGT",
-          "940GZZLUACY",
-          "940GZZLUTFP",
-          "940GZZLUKSH",
-          "940GZZLUCTN",
-          "940GZZLUMTC",
-          "940GZZLUEUS",
-          "940GZZLUWRR",
-          "940GZZLUGDG",
-          "940GZZLUTCR",
-          "940GZZLULSQ",
-          "940GZZLUCHX",
-          "940GZZLUEMB",
-          "940GZZLUWLO",
-          "940GZZLUKNG",
-          "940GZZNEUGST",
-          "940GZZBPSUST"
-        ]
-      },
-      {
         "name": "High Barnet  &harr;  Morden  via Charing Cross",
         "direction": "inbound",
         "serviceType": "Regular",
@@ -7086,6 +7061,36 @@ export const LINE_STATION_SEQUENCES = {
           "940GZZLUCSD",
           "940GZZLUSWN",
           "940GZZLUMDN"
+        ]
+      },
+      {
+        "name": "High Barnet  &harr;  Battersea Power Station ",
+        "direction": "inbound",
+        "serviceType": "Regular",
+        "stationIds": [
+          "940GZZLUHBT",
+          "940GZZLUTAW",
+          "940GZZLUWOP",
+          "940GZZLUWFN",
+          "940GZZLUFYC",
+          "940GZZLUEFY",
+          "940GZZLUHGT",
+          "940GZZLUACY",
+          "940GZZLUTFP",
+          "940GZZLUKSH",
+          "940GZZLUCTN",
+          "940GZZLUMTC",
+          "940GZZLUEUS",
+          "940GZZLUWRR",
+          "940GZZLUGDG",
+          "940GZZLUTCR",
+          "940GZZLULSQ",
+          "940GZZLUCHX",
+          "940GZZLUEMB",
+          "940GZZLUWLO",
+          "940GZZLUKNG",
+          "940GZZNEUGST",
+          "940GZZBPSUST"
         ]
       },
       {
@@ -9498,6 +9503,34 @@ export const LINE_STATION_SEQUENCES = {
         ]
       },
       {
+        "name": "Putney  &harr;  Barking Riverside  via Blackfriars ",
+        "direction": "outbound",
+        "serviceType": "Regular",
+        "stationIds": [
+          "930GPUT",
+          "930GWRQ",
+          "930GPLW",
+          "930GCHP",
+          "930GBSE",
+          "930GBSP",
+          "930GSGW",
+          "930GMBK",
+          "930GWMR",
+          "930GWMP",
+          "930GEMB",
+          "930GBFR",
+          "930GLBR",
+          "930GCAW",
+          "930GGLP",
+          "930GMHT",
+          "930GGNW",
+          "930GMIL",
+          "930GWRF",
+          "930GWAS",
+          "930GBRVS"
+        ]
+      },
+      {
         "name": "Putney  &harr;  Barking Riverside  via Bankside ",
         "direction": "outbound",
         "serviceType": "Regular",
@@ -9517,34 +9550,6 @@ export const LINE_STATION_SEQUENCES = {
           "930GSWK",
           "930GLBR",
           "930GTMP",
-          "930GCAW",
-          "930GGLP",
-          "930GMHT",
-          "930GGNW",
-          "930GMIL",
-          "930GWRF",
-          "930GWAS",
-          "930GBRVS"
-        ]
-      },
-      {
-        "name": "Putney  &harr;  Barking Riverside  via Blackfriars ",
-        "direction": "outbound",
-        "serviceType": "Regular",
-        "stationIds": [
-          "930GPUT",
-          "930GWRQ",
-          "930GPLW",
-          "930GCHP",
-          "930GBSE",
-          "930GBSP",
-          "930GSGW",
-          "930GMBK",
-          "930GWMR",
-          "930GWMP",
-          "930GEMB",
-          "930GBFR",
-          "930GLBR",
           "930GCAW",
           "930GGLP",
           "930GMHT",
@@ -11004,12 +11009,12 @@ export const LINE_STATION_SEQUENCES = {
         "name": "Hoxton Rail Station"
       },
       {
-        "id": "910GNWCRELL",
-        "name": "New Cross ELL Rail Station"
-      },
-      {
         "id": "910GNEWXGTE",
         "name": "New Cross Gate Rail Station"
+      },
+      {
+        "id": "910GNWCRELL",
+        "name": "New Cross Station"
       },
       {
         "id": "910GNORWDJ",
@@ -11328,7 +11333,7 @@ export const LINE_STATION_SEQUENCES = {
         ]
       },
       {
-        "name": "New Cross ELL  &harr;  Highbury & Islington ",
+        "name": "New Cross Station &harr;  Highbury & Islington ",
         "direction": "inbound",
         "serviceType": "Regular",
         "stationIds": [
@@ -11373,26 +11378,6 @@ export const LINE_STATION_SEQUENCES = {
           "910GDALS",
           "910GCNNB",
           "910GHGHI"
-        ]
-      },
-      {
-        "name": "Highbury & Islington  &harr;  New Cross ELL ",
-        "direction": "outbound",
-        "serviceType": "Regular",
-        "stationIds": [
-          "910GHGHI",
-          "910GCNNB",
-          "910GDALS",
-          "910GHAGGERS",
-          "910GHOXTON",
-          "910GSHRDHST",
-          "910GWCHAPEL",
-          "910GSHADWEL",
-          "910GWAPPING",
-          "910GRTHERHI",
-          "910GCNDAW",
-          "910GSURREYQ",
-          "910GNWCRELL"
         ]
       },
       {
@@ -11446,6 +11431,26 @@ export const LINE_STATION_SEQUENCES = {
           "910GANERLEY",
           "910GNORWDJ",
           "910GWCROYDN"
+        ]
+      },
+      {
+        "name": "Highbury & Islington  &harr;  New Cross Station",
+        "direction": "outbound",
+        "serviceType": "Regular",
+        "stationIds": [
+          "910GHGHI",
+          "910GCNNB",
+          "910GDALS",
+          "910GHAGGERS",
+          "910GHOXTON",
+          "910GSHRDHST",
+          "910GWCHAPEL",
+          "910GSHADWEL",
+          "910GWAPPING",
+          "910GRTHERHI",
+          "910GCNDAW",
+          "910GSURREYQ",
+          "910GNWCRELL"
         ]
       },
       {

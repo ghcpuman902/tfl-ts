@@ -165,6 +165,7 @@ No repo access, or lost your context? `npx tfl-ts docs ls` lists every bundled a
 - `validityPeriods[].toDate` is the window end, not when trains resume. Weekend engineering often ends at `00:29Z` (01:29 London, end of the traffic day). Overnight-split slices on one row are one possession; do not treat the first overlapping `toDate` as the next train.
 - Severity 20 is scheduled closure (Waterloo & City weekends, end of traffic day), not an unplanned Closed (1). `sortLinesBySeverityAndOrder` ranks it after incidents.
 - Circle / H&C / Met `lineId` flips along shared track. Use `withSharedTrackIdentity`. Do not rewrite raw `lineId`.
+- Bundled metadata is a snapshot of TfL data, so treat it as a hint. TfL adds, renames and swaps ids between releases. Type runtime values with `OpenLineId` / `OpenModeName` rather than the closed `TflLineId` / `ModeName`, and look stations up through `resolveStationId`. The closed unions will become open in a future major release.
 
 ## Before and after
 
@@ -207,6 +208,15 @@ import { STATION_HUBS, resolveArrivalsStopId } from 'tfl-ts/meta';
 
 const hub = STATION_HUBS['940GZZLULVT']; // any sibling id works
 const elizabethStopId = hub && resolveArrivalsStopId(hub, 'elizabeth'); // '910GLIVST'
+```
+
+TfL sometimes serves a different id for a station than the one bundled. For example, windrush route data now lists New Cross as the access area `9100NWCRELL1`, not `910GNWCRELL`. `resolveStationId` maps such ids to the bundled one, and passes unknown ids through unchanged. `isKnownStationId` tells you whether the snapshot has heard of an id:
+
+```typescript
+import { STATION_HUBS, resolveStationId, isKnownStationId } from 'tfl-ts/meta';
+
+const hub = STATION_HUBS[resolveStationId('9100NWCRELL1')]; // New Cross
+if (!isKnownStationId(liveId)) showWithTflName(liveId); // new to this release, keep it
 ```
 
 `resolveArrivalsStopId` returns `undefined` when the hub doesn't carry that line, rather than the interchange id — polling the interchange id itself returns zero arrivals from TfL. Third-party National Rail operators (Southeastern, South Western Railway, c2c, and similar) show up in the hub's topology but never return live predictions: TfL's Arrivals API only covers tube, DLR, tram, Overground, and Elizabeth line.

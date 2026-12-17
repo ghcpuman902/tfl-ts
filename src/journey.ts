@@ -837,9 +837,12 @@ export class Journey {
    * if (!validation.isValid) {
    *   console.log('Validation errors:', validation.errors);
    * }
+   * // Modes tfl-ts doesn't know yet are passed through to TfL and reported here:
+   * console.log(validation.warnings); // ['Unknown modes: invalid-mode. ...']
    */
-  validateOptions(options: JourneyQuery): { isValid: boolean; errors: string[] } {
+  validateOptions(options: JourneyQuery): { isValid: boolean; errors: string[]; warnings: string[] } {
     const errors: string[] = [];
+    const warnings: string[] = [];
 
     // Validate required fields
     if (!options.from) {
@@ -853,7 +856,7 @@ export class Journey {
     if (options.mode && options.mode.length > 0) {
       const invalidModes = options.mode.filter(mode => !this.MODE_NAMES.includes(mode as ModeName));
       if (invalidModes.length > 0) {
-        errors.push(`Invalid modes: ${invalidModes.join(', ')}. Valid modes: ${this.MODE_NAMES.join(', ')}`);
+        warnings.push(`Unknown modes: ${invalidModes.join(', ')}. Known modes: ${this.MODE_NAMES.join(', ')}`);
       }
     }
 
@@ -895,7 +898,8 @@ export class Journey {
 
     return {
       isValid: errors.length === 0,
-      errors
+      errors,
+      warnings
     };
   }
 

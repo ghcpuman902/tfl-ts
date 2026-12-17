@@ -17,7 +17,12 @@ export type {
   TflMode,
   TflServiceType,
   TflDirection,
+  OpenLineId,
+  OpenModeName,
+  OpenStaticLineId,
+  RetiredLineId,
 } from './meta';
+export { STATION_ID_ALIASES, resolveStationId, isKnownStationId } from './stationAliases';
 export type {
   AutocompleteString,
   ModeInput,

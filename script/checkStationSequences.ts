@@ -1,5 +1,6 @@
 import { Lines } from '../src/generated/meta/Line';
 import { LINE_STATION_SEQUENCES } from '../src/generated/meta/StationSequence';
+import { stationCoverageFailures } from './lib/stationCoverage';
 
 const INCLUDED_MODES = new Set(['tube', 'elizabeth-line', 'dlr', 'overground', 'tram', 'river-bus']);
 
@@ -21,7 +22,7 @@ const expectedLineIds = Lines.filter((line) => INCLUDED_MODES.has(line.modeName)
   (line) => line.id
 );
 const expectedLineIdSet = new Set<string>(expectedLineIds);
-const failures: string[] = [];
+const failures: string[] = [...stationCoverageFailures()];
 
 for (const lineId of expectedLineIds) {
   const sequence = sequences[lineId];

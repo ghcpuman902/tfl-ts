@@ -75,6 +75,11 @@ export interface StopRow {
   distance?: number;
   /** Set by `mergeLiveResults` on rows that came from live TfL hits only. */
   liveOnly?: true;
+  /**
+   * Set by `mergeLiveResults` on live-only station rows whose id is not in the
+   * bundled station data (a stop TfL added after this release). Show them anyway.
+   */
+  unknown?: true;
 }
 
 export interface StopIndexData {
