@@ -34,4 +34,4 @@ Out of scope:
 
 ## Background
 
-The package has no runtime dependencies and no install scripts (`preinstall`, `install` or `postinstall`). The MCP server is read-only: it talks over stdio, opens no network port, and only sends your TfL key to the official TfL API.
+The package has no runtime dependencies and no install scripts (`preinstall`, `install` or `postinstall`). The MCP server is read-only: it talks over stdio, opens no network port, and sends your TfL key only to the official TfL API. Its `get_dock_ebikes` tool contacts the Santander Cycles website (no key), and the unofficial Lyft app endpoint only when the caller sets `allowUnofficialLyftSource`.

@@ -64,10 +64,10 @@ describe('compiled `tfl mcp` over stdio with no key (run pnpm run build before p
     child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
   });
 
-  test('tools/list: 8 read-only tools with object input schemas', async () => {
+  test('tools/list: 9 read-only tools with object input schemas', async () => {
     const { result } = await request('tools/list');
     const tools = (result as { tools: Tool[] }).tools;
-    expect(tools).toHaveLength(8);
+    expect(tools).toHaveLength(9);
     for (const tool of tools) {
       expect(tool.inputSchema?.type).toBe('object');
       expect(typeof tool.inputSchema?.properties).toBe('object');

@@ -127,9 +127,31 @@ pnpm dlx shadcn@latest add https://tfl-ts.dev/r/tfl-roundel.json
 
 The roundel ships a placeholder unless `NEXT_PUBLIC_ALLOW_TFL_ROUNDEL=true` (you accept trademark responsibility).
 
+### Santander e-bike range (unofficial, opt-in)
+
+TfL BikePoint says how many e-bikes a dock has, not whether they're charged. `tfl-ts/providers/santander` adds battery and estimated range per e-bike, and each bike's number if you opt in:
+
+```typescript
+import { getDockEBikes } from 'tfl-ts/providers/santander';
+
+await getDockEBikes('BikePoints_46'); // battery % and range from the Santander Cycles website, id: null
+await getDockEBikes('BikePoints_46', { allowUnofficialLyftSource: true }); // adds bike numbers, e.g. id: '60163'
+```
+
+> **Unofficial, liable to break, use at your own risk.** Bike numbers come from the Santander Cycles app's private backend (run by Lyft), not a published API. It is off unless you pass `allowUnofficialLyftSource: true`; without it, tfl-ts never contacts Lyft. It can change or block callers at any time, and every call falls back to battery-only data instead of throwing. Agents: ask your user before turning it on.
+
+Use it responsibly:
+
+- Self-host. Get dock counts from TfL BikePoint with your own TfL app key (these functions need no key), and call them from your own server; browsers can't call the sources directly (no CORS).
+- Cache each dock for about 60 seconds or longer, shared across visitors, and fetch only the docks you actually display.
+- Don't poll the whole network, crawl every dock, or send requests at a high rate, so you don't overload Lyft's servers.
+- Don't build on the tfl-components Board's e-bike endpoint. It's a demo for that site, not a public API, so don't call or hotlink it.
+
+Details: [docs/PROVIDERS.md](docs/PROVIDERS.md).
+
 ### Agent / MCP
 
-Read-only MCP (`npx tfl-ts mcp`), cached and rate-limited. Static tools never call TfL. The npm bin is `tfl` (`dist/cjs/bin/tfl.js`); `mcp` is the stdio subcommand. Setup: [docs/mcp.md](docs/mcp.md).
+Read-only MCP (`npx tfl-ts mcp`), cached and rate-limited. Offline tools make no network calls. The npm bin is `tfl` (`dist/cjs/bin/tfl.js`); `mcp` is the stdio subcommand. Setup: [docs/mcp.md](docs/mcp.md).
 
 ```json
 {
@@ -145,7 +167,7 @@ Read-only MCP (`npx tfl-ts mcp`), cached and rate-limited. Static tools never ca
 }
 ```
 
-Tools: `get_supported_modes`, `resolve_line_id`, `docs`, `resolve_stop_id`, `get_line_status`, `get_arrivals`, `plan_journey`.
+Tools: `get_supported_modes`, `resolve_line_id`, `docs`, `resolve_stop_id`, `get_line_status`, `get_arrivals`, `plan_journey`, `get_dock_ebikes`.
 
 No repo access, or lost your context? `npx tfl-ts docs ls` lists every bundled agent doc (this README, `CLAUDE.md`, `docs/agent.md`, `docs/mcp.md`, …). `docs cat <id>` prints one, and `docs find <query>` / `docs grep <pattern>` search across all of them — offline, no API key. The local MCP `docs` tool reads the same catalogue.
 
@@ -362,7 +384,7 @@ OpenAPI snapshot (committed)
   npm audit signatures
   ```
   (run in a project that depends on `tfl-ts`; it checks registry signatures and provenance attestations).
-- **Read-only MCP tools.** `tfl mcp` runs over stdio, opens no network port, and only calls the official TfL API. All seven tools are marked `readOnlyHint: true`; the three static tools never call TfL. See [docs/mcp.md](docs/mcp.md).
+- **Read-only MCP tools.** `tfl mcp` runs over stdio and opens no network port. It contacts the TfL API and, for `get_dock_ebikes`, the Santander Cycles website (and the unofficial Lyft app endpoint only when the caller sets `allowUnofficialLyftSource`). Your TfL key is sent only to TfL. All nine tools are marked `readOnlyHint: true`; the four offline tools make no network calls. See [docs/mcp.md](docs/mcp.md).
 - **Independent scans:** [Socket](https://socket.dev/npm/package/tfl-ts) · [deps.dev](https://deps.dev/npm/tfl-ts)
 - **Report a vulnerability privately** through GitHub ("Report a vulnerability" on the [Security tab](https://github.com/ghcpuman902/tfl-ts/security)). See [SECURITY.md](https://github.com/ghcpuman902/tfl-ts/blob/main/SECURITY.md).
 

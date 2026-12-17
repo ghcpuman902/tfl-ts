@@ -23,6 +23,26 @@ TfL data drifting away from the bundled snapshot no longer throws, drops rows or
 - The station-sequence and station-hub checks fail when a line station has no hub or no member serving that line, so a hub-less access area can't ship.
 - The API diff treats changes to generated data constants, and union aliases that only gain members, as compatible. A routine data refresh can ship as a patch or minor release.
 
+### Santander Cycles e-bike range (experimental, unofficial opt-in)
+
+"1 e-bike" at a dock isn't much use if its battery is nearly flat. The new `tfl-ts/providers/santander` entry point lists battery and estimated range per e-bike at a dock and, if you opt in, each bike's number, so an app can show which bike to take and whether it's worth the walk.
+
+```ts
+import { getDockEBikes } from 'tfl-ts/providers/santander';
+
+const dock = await getDockEBikes('BikePoints_46', { allowUnofficialLyftSource: true });
+dock.eBikes; // [{ id: '60163', rangeMiles: 36, batteryPercent: null, low: false }]
+```
+
+**`tfl-ts/providers/santander`** (cjs, esm, types)
+- `getDockEBikes(id)`: battery and range per e-bike, best first, from the Santander Cycles website (`id: null`). Bike numbers come from the Santander Cycles app's private Lyft backend, which is unofficial and use at your own risk, so they are off by default; pass `allowUnofficialLyftSource: true` to turn them on. If Lyft fails, the call falls back to website data. It never throws: when both sources fail it returns an empty list, with `issues` saying why.
+- `getEBikeBatteries()`: battery and range for every dock in one website request, with network totals.
+- `low` flags e-bikes under `LOW_RANGE_MILES` (5 miles). The website's network-wide reply is reused for 60 seconds (`cacheMs`), so reading several docks is one download. Dock ids with leading zeros are rejected.
+- `parseLyftPanel` reads the app's protobuf reply without a schema or a new dependency. `parseWebsiteSupply`, `toStationId` and `clearEBikeCache` are also exported.
+- Types `EBike`, `DockEBikes`, `EBikeIssue`, `EBikeSource`, `EBikeOptions`, `DockEBikesOptions`, `StationBatteries`, `EBikeBatterySummary` and `LyftPanel`.
+- MCP: new read-only tool `get_dock_ebikes`. Its `allowUnofficialLyftSource` argument defaults to `false`, and its description tells agents to ask their user before setting it.
+- Both sources are unpublished, so the data is best-effort and server-side only. Docs: `docs/PROVIDERS.md`.
+
 ## 2.18.0 — 2026-12-08
 
 ### Optional data providers and live bus GPS

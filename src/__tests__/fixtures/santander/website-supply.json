@@ -1,0 +1,121 @@
+{
+ "data": {
+  "supply": {
+   "stations": [
+    {
+     "stationId": "1",
+     "stationName": "River Street , Clerkenwell",
+     "siteId": "001023",
+     "ebikesAvailable": 0,
+     "bikesAvailable": 0,
+     "bikeDocksAvailable": 11,
+     "isOffline": false,
+     "ebikes": []
+    },
+    {
+     "stationId": "6",
+     "stationName": "Broadcasting House, Marylebone",
+     "siteId": "003424",
+     "ebikesAvailable": 3,
+     "bikesAvailable": 13,
+     "bikeDocksAvailable": 1,
+     "isOffline": false,
+     "ebikes": [
+      {
+       "rideableName": null,
+       "batteryStatus": {
+        "percent": 52,
+        "distanceRemaining": {
+         "value": 22.62274704785581,
+         "unit": "miles"
+        }
+       }
+      },
+      {
+       "rideableName": null,
+       "batteryStatus": {
+        "percent": 50,
+        "distanceRemaining": {
+         "value": 21.75264139216905,
+         "unit": "miles"
+        }
+       }
+      },
+      {
+       "rideableName": null,
+       "batteryStatus": {
+        "percent": 85,
+        "distanceRemaining": {
+         "value": 36.979490366687386,
+         "unit": "miles"
+        }
+       }
+      }
+     ]
+    },
+    {
+     "stationId": "14",
+     "stationName": "Argyle Street, Kings Cross",
+     "siteId": "001011",
+     "ebikesAvailable": 3,
+     "bikesAvailable": 14,
+     "bikeDocksAvailable": 25,
+     "isOffline": false,
+     "ebikes": [
+      {
+       "rideableName": null,
+       "batteryStatus": {
+        "percent": 28,
+        "distanceRemaining": {
+         "value": 12.181479179614671,
+         "unit": "miles"
+        }
+       }
+      },
+      {
+       "rideableName": null,
+       "batteryStatus": {
+        "percent": 12,
+        "distanceRemaining": {
+         "value": 5.220633934120572,
+         "unit": "miles"
+        }
+       }
+      },
+      {
+       "rideableName": null,
+       "batteryStatus": {
+        "percent": 19,
+        "distanceRemaining": {
+         "value": 8.26600372902424,
+         "unit": "miles"
+        }
+       }
+      }
+     ]
+    },
+    {
+     "stationId": "46",
+     "stationName": "Nesham Street, Wapping",
+     "siteId": "001031",
+     "ebikesAvailable": 1,
+     "bikesAvailable": 5,
+     "bikeDocksAvailable": 7,
+     "isOffline": false,
+     "ebikes": [
+      {
+       "rideableName": null,
+       "batteryStatus": {
+        "percent": 83,
+        "distanceRemaining": {
+         "value": 36.10938471100062,
+         "unit": "miles"
+        }
+       }
+      }
+     ]
+    }
+   ]
+  }
+ }
+}

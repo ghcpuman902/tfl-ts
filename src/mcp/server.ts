@@ -2,6 +2,7 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import { createInterface } from 'readline';
 import { SourceRegistry } from '../providers';
+import { getDockEBikes } from '../providers/santander';
 import TflClient from '../index';
 import {
   DocsError,
@@ -99,6 +100,7 @@ const CACHE_TTLS = {
   lineStatus: 60 * 1000,
   arrivals: 15 * 1000,
   journey: 2 * 60 * 1000,
+  eBikes: 60 * 1000,
 } as const;
 
 // Every tool only reads. Offline tools answer from bundled data; live tools read the TfL API.
@@ -314,6 +316,28 @@ const TOOLS: ToolDefinition[] = [
         },
       },
       required: ['from', 'to'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'get_dock_ebikes',
+    ...annotate('Santander e-bikes at a dock', true),
+    description:
+      'Battery and estimated range of each e-bike at a Santander Cycles dock (dockId "BikePoints_46" or "46"). By default it reads the public Santander Cycles website: battery percent and range, no bike numbers. allowUnofficialLyftSource=true also asks an unofficial, unpublished Lyft app endpoint for each bike number; it is use at your own risk and can break or be blocked at any time. Ask your user before setting allowUnofficialLyftSource. Never errors on upstream failure: check issues. low=true means under 5 miles. Cached 60s. No TfL key needed.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dockId: {
+          type: 'string',
+          description: 'Santander Cycles dock id, for example "BikePoints_46" or "46".',
+        },
+        allowUnofficialLyftSource: {
+          type: 'boolean',
+          default: false,
+          description: 'Unofficial, use at your own risk. Ask your user first. Adds bike numbers from the Lyft app endpoint.',
+        },
+      },
+      required: ['dockId'],
       additionalProperties: false,
     },
   },
@@ -832,6 +856,15 @@ export class TflMcpServer {
       };
     }
 
+    if (name === 'get_dock_ebikes') {
+      const dockId = requireString(input, 'dockId');
+      const allowUnofficialLyftSource = optionalBoolean(input, 'allowUnofficialLyftSource', false);
+      const live = await this.runLive(`ebikes:${dockId}:${allowUnofficialLyftSource}`, CACHE_TTLS.eBikes, () =>
+        getDockEBikes(dockId, { allowUnofficialLyftSource }),
+      );
+      return { ...live.data, cacheHit: live.cacheHit };
+    }
+
     if (name === 'plan_journey') {
       const from = requireString(input, 'from');
       const to = requireString(input, 'to');
@@ -892,7 +925,7 @@ export class TflMcpServer {
     throw new McpError(
       'TFL_MCP_UNKNOWN_TOOL',
       `Unknown tool: ${name}`,
-      'Call tools/list. Valid tools: get_data_sources, get_supported_modes, resolve_line_id, docs, resolve_stop_id, get_line_status, get_arrivals, plan_journey.',
+      'Call tools/list. Valid tools: get_data_sources, get_supported_modes, resolve_line_id, docs, resolve_stop_id, get_line_status, get_arrivals, plan_journey, get_dock_ebikes.',
     );
   }
 
