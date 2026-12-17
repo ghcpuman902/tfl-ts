@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — planned 2.19.0
+## 2.19.0 — 2026-12-17
 
 ### Data churn resilience
 
