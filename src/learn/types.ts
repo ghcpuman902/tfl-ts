@@ -14,6 +14,8 @@ export interface ArrivalRow {
   destinationName?: string | null;
   towards?: string | null;
   timeToStation?: number | null;
+  /** ISO time TfL last refreshed this prediction; used to drop stale cached rows within a poll. */
+  read?: string | null;
 }
 
 /** One recorded arrivals poll (compatible with raw NDJSON recorder lines). */

@@ -350,6 +350,98 @@ describe('inferHopEvents — Tube runs, dwells, and bracket widths', () => {
   });
 });
 
+describe('inferHopEvents — stale cached rows within a poll', () => {
+  const row = (
+    currentLocation: string,
+    readOffset: number,
+    extra: Record<string, string> = {},
+  ): Record<string, string> => ({
+    lineId: 'bakerloo',
+    vehicleId: '245',
+    currentLocation,
+    direction: 'inbound',
+    destinationNaptanId: '940GZZLUEMB',
+    read: iso(T0 + readOffset),
+    ...extra,
+  });
+
+  test('uses only the rows with the latest read time when cached rows disagree', () => {
+    const topology = makeTestTopology();
+    // Each poll mixes a stale row (read 40 s earlier, still showing the previous
+    // location) with the fresh rows, as TfL's per-station caches do.
+    const polls: ArrivalPoll[] = [
+      { rows: [row('At Oxford Circus', 0)] as never },
+      { rows: [row('At Oxford Circus', 0), row('Left Oxford Circus', 30)] as never },
+      {
+        rows: [
+          row('Left Oxford Circus', 30),
+          row('At Piccadilly Circus', 90),
+          row('At Platform', 90, { naptanId: '940GZZLUPCC' }),
+        ] as never,
+      },
+    ];
+    polls[0].rows = polls[0].rows.map((r) => ({ ...r, timestamp: iso(T0) }));
+    polls[1].rows = polls[1].rows.map((r) => ({ ...r, timestamp: iso(T0 + 30) }));
+    polls[2].rows = polls[2].rows.map((r) => ({ ...r, timestamp: iso(T0 + 90) }));
+
+    const res = inferHopEvents(polls, { topology });
+    expect(res.rejections['ambiguous-id']).toBe(0);
+    expect(res.events).toHaveLength(1);
+    expect(res.events[0].from).toBe('940GZZLUOXC');
+    expect(res.events[0].to).toBe('940GZZLUPCC');
+  });
+
+  test('ignores a stale direction label carried by an older cached row', () => {
+    const topology = makeTestTopology();
+    const polls: ArrivalPoll[] = [
+      { rows: [{ ...row('At Oxford Circus', 0), timestamp: iso(T0) }] as never },
+      {
+        rows: [
+          { ...row('At Oxford Circus', 0, { direction: 'outbound' }), timestamp: iso(T0 + 30) },
+          { ...row('Left Oxford Circus', 30), timestamp: iso(T0 + 30) },
+        ] as never,
+      },
+      { rows: [{ ...row('At Piccadilly Circus', 90), timestamp: iso(T0 + 90) }] as never },
+    ];
+
+    const res = inferHopEvents(polls, { topology });
+    expect(res.rejections['ambiguous-id']).toBe(0);
+    expect(res.rejections['route-change']).toBe(0);
+    expect(res.events).toHaveLength(1);
+  });
+
+  test('still fails closed when the freshest rows themselves disagree', () => {
+    const topology = makeTestTopology();
+    const polls: ArrivalPoll[] = [
+      {
+        rows: [
+          { ...row('At Oxford Circus', 0), timestamp: iso(T0) },
+          { ...row('At Piccadilly Circus', 30), timestamp: iso(T0) },
+          { ...row('At Oxford Circus', 30), timestamp: iso(T0) },
+        ] as never,
+      },
+    ];
+    const res = inferHopEvents(polls, { topology });
+    expect(res.rejections['ambiguous-id']).toBe(1);
+  });
+
+  test('still fails closed on disagreement when any row lacks a read time', () => {
+    const topology = makeTestTopology();
+    const stale = row('At Piccadilly Circus', 0);
+    delete stale.read;
+    const polls: ArrivalPoll[] = [
+      {
+        rows: [
+          { ...row('At Oxford Circus', 30), timestamp: iso(T0) },
+          { ...stale, timestamp: iso(T0) },
+        ] as never,
+      },
+    ];
+    const res = inferHopEvents(polls, { topology });
+    expect(res.rejections['ambiguous-id']).toBe(1);
+  });
+});
+
 describe('inferHopEvents — arrival-only lines (arrival-to-arrival)', () => {
   test('infers arrival-to-arrival using last expectedArrival when a stop row disappears', () => {
     const topology = makeTestTopology();

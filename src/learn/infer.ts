@@ -87,6 +87,28 @@ const resetArrivalOnlyTransition = (state: ArrivalOnlyVehicleState): void => {
 };
 
 /**
+ * TfL refreshes each station's prediction board on its own schedule, so one poll
+ * can mix a vehicle's current rows with cached rows read up to about a minute
+ * earlier, whose `currentLocation` (and sometimes `direction`) is out of date.
+ * When every row carries a parseable `read` time, keep only the rows with the
+ * latest `read`. Otherwise return the rows unchanged, so disagreement still
+ * fails closed as ambiguous.
+ */
+const freshestRows = (rows: ArrivalRow[]): ArrivalRow[] => {
+  if (rows.length < 2) return rows;
+  let newest = Number.NEGATIVE_INFINITY;
+  const reads: number[] = [];
+  for (const row of rows) {
+    const read = parseIsoSec(row.read);
+    if (read === null) return rows;
+    reads.push(read);
+    if (read > newest) newest = read;
+  }
+  const fresh = rows.filter((_, i) => reads[i] === newest);
+  return fresh.length > 0 ? fresh : rows;
+};
+
+/**
  * Create a streaming hop-event inferer that processes TfL arrivals polls
  * incrementally with bounded memory per active vehicle.
  */
@@ -150,6 +172,8 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
       };
       locStates.set(key, state);
     }
+
+    rows = freshestRows(rows);
 
     // Check within-poll consistency across rows for this (lineId, vehicleId).
     // TfL emits "At Platform" on the current station's own prediction row while
