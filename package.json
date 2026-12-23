@@ -36,6 +36,11 @@
       "import": "./dist/esm/stops/build.js",
       "require": "./dist/cjs/stops/build.js"
     },
+    "./meta/run-times": {
+      "types": "./dist/cjs/meta/runTimes.d.ts",
+      "import": "./dist/esm/meta/runTimes.js",
+      "require": "./dist/cjs/meta/runTimes.js"
+    },
     "./utils/ui": {
       "types": "./dist/cjs/utils/ui.d.ts",
       "import": "./dist/esm/utils/ui.js",

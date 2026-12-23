@@ -1,0 +1,779 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { gzipSync } from 'node:zlib';
+import {
+  DEFAULT_MAX_GAP_SEC,
+  DEFAULT_MIN_SAMPLES,
+  aggregateHopEvents,
+  inferHopEvents,
+  parseCurrentLocation,
+} from '../learn';
+import type { ArrivalPoll, HopEvent, LineTopology } from '../learn';
+import {
+  RUN_TIMES,
+  RUN_TIMES_ATTRIBUTION,
+  RUN_TIMES_FORMAT,
+  hopKey,
+  runTime,
+} from '../meta/runTimes';
+
+const iso = (sec: number): string => new Date(sec * 1000).toISOString();
+
+const makeTestTopology = (): Map<string, LineTopology> => {
+  const tubeStations = new Map<string, string>([
+    ['940GZZLUOXC', 'Oxford Circus Underground Station'],
+    ['940GZZLUPCC', 'Piccadilly Circus Underground Station'],
+    ['940GZZLUCHX', 'Charing Cross Underground Station'],
+    ['940GZZLUEMB', 'Embankment Underground Station'],
+  ]);
+  const tubeAdjacency = new Set<string>([
+    hopKey('940GZZLUOXC', '940GZZLUPCC'),
+    hopKey('940GZZLUPCC', '940GZZLUCHX'),
+    hopKey('940GZZLUCHX', '940GZZLUEMB'),
+    hopKey('940GZZLUEMB', '940GZZLUCHX'),
+    hopKey('940GZZLUCHX', '940GZZLUPCC'),
+    hopKey('940GZZLUPCC', '940GZZLUOXC'),
+  ]);
+
+  const dlrStations = new Map<string, string>([
+    ['940GZZDLBNK', 'Bank DLR Station'],
+    ['940GZZDLSHS', 'Shadwell DLR Station'],
+    ['940GZZDLLIM', 'Limehouse DLR Station'],
+  ]);
+  const dlrAdjacency = new Set<string>([
+    hopKey('940GZZDLBNK', '940GZZDLSHS'),
+    hopKey('940GZZDLSHS', '940GZZDLLIM'),
+  ]);
+
+  return new Map<string, LineTopology>([
+    ['bakerloo', { lineId: 'bakerloo', stations: tubeStations, adjacency: tubeAdjacency }],
+    ['dlr', { lineId: 'dlr', stations: dlrStations, adjacency: dlrAdjacency }],
+  ]);
+};
+
+const T0 = 1_795_444_000;
+
+describe('parseCurrentLocation (fail-closed)', () => {
+  test('parses known Tube location prefixes', () => {
+    expect(parseCurrentLocation('At Oxford Circus Platform 3')).toEqual({
+      state: 'at',
+      stationText: 'Oxford Circus Platform 3',
+    });
+    expect(parseCurrentLocation('Left Oxford Circus')).toEqual({
+      state: 'away',
+      phase: 'departed',
+      stationText: 'Oxford Circus',
+    });
+    expect(parseCurrentLocation('Departing Stockwell')).toEqual({
+      state: 'away',
+      phase: 'departed',
+      stationText: 'Stockwell',
+    });
+    expect(parseCurrentLocation('Between Oxford Circus and Piccadilly Circus')).toEqual({
+      state: 'away',
+      phase: 'between',
+      stationText: 'Oxford Circus and Piccadilly Circus',
+    });
+    expect(parseCurrentLocation('Approaching Piccadilly Circus')).toEqual({
+      state: 'away',
+      phase: 'approaching',
+      stationText: 'Piccadilly Circus',
+    });
+  });
+
+  test('fails closed on sidings, typos, blanks, and unknown formats', () => {
+    expect(parseCurrentLocation('')).toBeNull();
+    expect(parseCurrentLocation('   ')).toBeNull();
+    expect(parseCurrentLocation("Queen's Park North Sidings")).toBeNull();
+    expect(parseCurrentLocation('Kennington Loop')).toBeNull();
+    expect(parseCurrentLocation('In the vicinity of Hammersmith Platform 3')).toBeNull();
+    expect(parseCurrentLocation('Approachihng Belsize Park')).toBeNull();
+    expect(parseCurrentLocation('0')).toBeNull();
+    expect(parseCurrentLocation('At   ')).toBeNull();
+  });
+});
+
+describe('inferHopEvents — Tube runs, dwells, and bracket widths', () => {
+  test('infers normal run and dwell with exact midpoint timing and bracket width', () => {
+    const topology = makeTestTopology();
+    // Sequence:
+    // t=0:   Approaching Oxford Circus (away)
+    // t=30:  At Oxford Circus (arrived at OXC midpoint = 15, bracket = 30)
+    // t=60:  Left Oxford Circus (departed OXC midpoint = 45, depBracket = 30, dwell = 45 - 15 = 30)
+    // t=90:  Between Oxford Circus and Piccadilly Circus (away)
+    // t=120: Approaching Piccadilly Circus (lastAway = 120)
+    // t=150: At Piccadilly Circus (arrived at PCC midpoint = 135, arrBracket = 30)
+    // runSec = 135 - 45 = 90, bracketWidthSec = 30 + 30 = 60
+    const polls: ArrivalPoll[] = [
+      {
+        rows: [
+          {
+            lineId: 'bakerloo',
+            vehicleId: '241',
+            currentLocation: 'Approaching Oxford Circus',
+            direction: 'inbound',
+            destinationNaptanId: '940GZZLUEMB',
+            timestamp: iso(T0),
+          },
+        ],
+      },
+      {
+        rows: [
+          {
+            lineId: 'bakerloo',
+            vehicleId: '241',
+            currentLocation: 'At Oxford Circus Platform 2',
+            direction: 'inbound',
+            destinationNaptanId: '940GZZLUEMB',
+            timestamp: iso(T0 + 30),
+          },
+        ],
+      },
+      {
+        rows: [
+          {
+            lineId: 'bakerloo',
+            vehicleId: '241',
+            currentLocation: 'Left Oxford Circus',
+            direction: 'inbound',
+            destinationNaptanId: '940GZZLUEMB',
+            timestamp: iso(T0 + 60),
+          },
+        ],
+      },
+      {
+        rows: [
+          {
+            lineId: 'bakerloo',
+            vehicleId: '241',
+            currentLocation: 'Between Oxford Circus and Piccadilly Circus',
+            direction: 'inbound',
+            destinationNaptanId: '940GZZLUEMB',
+            timestamp: iso(T0 + 90),
+          },
+        ],
+      },
+      {
+        rows: [
+          {
+            lineId: 'bakerloo',
+            vehicleId: '241',
+            currentLocation: 'Approaching Piccadilly Circus',
+            direction: 'inbound',
+            destinationNaptanId: '940GZZLUEMB',
+            timestamp: iso(T0 + 120),
+          },
+        ],
+      },
+      {
+        rows: [
+          {
+            lineId: 'bakerloo',
+            vehicleId: '241',
+            currentLocation: 'At Piccadilly Circus Platform 2',
+            direction: 'inbound',
+            destinationNaptanId: '940GZZLUEMB',
+            timestamp: iso(T0 + 150),
+          },
+        ],
+      },
+    ];
+
+    const res = inferHopEvents(polls, { topology });
+    expect(res.events).toHaveLength(1);
+    expect(res.events[0]).toEqual({
+      lineId: 'bakerloo',
+      vehicleId: '241',
+      from: '940GZZLUOXC',
+      to: '940GZZLUPCC',
+      runSec: 90,
+      dwellSec: 30,
+      kind: 'run',
+      bracketWidthSec: 60,
+      observedAt: iso(T0 + 135),
+    });
+    expect(Object.values(res.rejections).every((n) => n === 0)).toBe(true);
+  });
+
+  test('omits dwellSec when arrival at origin was not observed', () => {
+    const topology = makeTestTopology();
+    const polls: ArrivalPoll[] = [
+      {
+        rows: [
+          {
+            lineId: 'bakerloo',
+            vehicleId: '242',
+            currentLocation: 'At Oxford Circus',
+            timestamp: iso(T0),
+          },
+        ],
+      },
+      {
+        rows: [
+          {
+            lineId: 'bakerloo',
+            vehicleId: '242',
+            currentLocation: 'Departed Oxford Circus',
+            timestamp: iso(T0 + 20),
+          },
+        ],
+      },
+      {
+        rows: [
+          {
+            lineId: 'bakerloo',
+            vehicleId: '242',
+            currentLocation: 'At Piccadilly Circus',
+            timestamp: iso(T0 + 110),
+          },
+        ],
+      },
+    ];
+
+    const res = inferHopEvents(polls, { topology });
+    expect(res.events).toHaveLength(1);
+    expect(res.events[0].dwellSec).toBeUndefined();
+    // depTime = 10 (bracket 20), arrTime = 65 (bracket 90) -> runSec = 55, bracketWidthSec = 110
+    expect(res.events[0].runSec).toBe(55);
+    expect(res.events[0].bracketWidthSec).toBe(110);
+  });
+
+  test('treats station-local "At Platform" as agreeing with "At <Station>" in the same poll', () => {
+    const topology = makeTestTopology();
+    const polls: ArrivalPoll[] = [
+      {
+        rows: [
+          {
+            lineId: 'bakerloo',
+            vehicleId: '244',
+            naptanId: '940GZZLUOXC',
+            currentLocation: 'At Platform',
+            timestamp: iso(T0),
+          },
+          {
+            lineId: 'bakerloo',
+            vehicleId: '244',
+            naptanId: '940GZZLUPCC',
+            currentLocation: 'At Oxford Circus Platform 2',
+            timestamp: iso(T0),
+          },
+        ],
+      },
+      {
+        rows: [
+          {
+            lineId: 'bakerloo',
+            vehicleId: '244',
+            naptanId: '940GZZLUPCC',
+            currentLocation: 'Left Oxford Circus',
+            timestamp: iso(T0 + 30),
+          },
+        ],
+      },
+      {
+        rows: [
+          {
+            lineId: 'bakerloo',
+            vehicleId: '244',
+            naptanId: '940GZZLUPCC',
+            currentLocation: 'At Platform',
+            timestamp: iso(T0 + 90),
+          },
+          {
+            lineId: 'bakerloo',
+            vehicleId: '244',
+            naptanId: '940GZZLUCHX',
+            currentLocation: 'At Piccadilly Circus Platform 2',
+            timestamp: iso(T0 + 90),
+          },
+        ],
+      },
+    ];
+
+    const res = inferHopEvents(polls, { topology });
+    expect(res.events).toHaveLength(1);
+    expect(res.events[0].from).toBe('940GZZLUOXC');
+    expect(res.events[0].to).toBe('940GZZLUPCC');
+    expect(res.rejections['ambiguous-id']).toBe(0);
+  });
+
+  test('fails closed on unsure currentLocation without bridging across it', () => {
+    const topology = makeTestTopology();
+    const polls: ArrivalPoll[] = [
+      {
+        rows: [
+          {
+            lineId: 'bakerloo',
+            vehicleId: '243',
+            currentLocation: 'At Oxford Circus',
+            timestamp: iso(T0),
+          },
+        ],
+      },
+      {
+        rows: [
+          {
+            lineId: 'bakerloo',
+            vehicleId: '243',
+            currentLocation: 'Left Oxford Circus',
+            timestamp: iso(T0 + 30),
+          },
+        ],
+      },
+      {
+        rows: [
+          {
+            lineId: 'bakerloo',
+            vehicleId: '243',
+            currentLocation: 'In the vicinity of Piccadilly Circus',
+            timestamp: iso(T0 + 60),
+          },
+        ],
+      },
+      {
+        rows: [
+          {
+            lineId: 'bakerloo',
+            vehicleId: '243',
+            currentLocation: 'At Piccadilly Circus',
+            timestamp: iso(T0 + 90),
+          },
+        ],
+      },
+    ];
+
+    const res = inferHopEvents(polls, { topology });
+    expect(res.events).toHaveLength(0);
+    expect(res.rejections['unparseable-location']).toBe(1);
+  });
+});
+
+describe('inferHopEvents — arrival-only lines (arrival-to-arrival)', () => {
+  test('infers arrival-to-arrival using last expectedArrival when a stop row disappears', () => {
+    const topology = makeTestTopology();
+    // DLR train calling at Bank -> Shadwell -> Limehouse
+    const polls: ArrivalPoll[] = [
+      {
+        rows: [
+          {
+            lineId: 'dlr',
+            vehicleId: '101',
+            naptanId: '940GZZDLBNK',
+            expectedArrival: iso(T0 + 10),
+            timestamp: iso(T0),
+          },
+          {
+            lineId: 'dlr',
+            vehicleId: '101',
+            naptanId: '940GZZDLSHS',
+            expectedArrival: iso(T0 + 140),
+            timestamp: iso(T0),
+          },
+          {
+            lineId: 'dlr',
+            vehicleId: '101',
+            naptanId: '940GZZDLLIM',
+            expectedArrival: iso(T0 + 260),
+            timestamp: iso(T0),
+          },
+        ],
+      },
+      // Poll 2 (t=30): Bank disappeared -> arrived Bank at last expectedArrival (T0+10), bracket = 30
+      {
+        rows: [
+          {
+            lineId: 'dlr',
+            vehicleId: '101',
+            naptanId: '940GZZDLSHS',
+            expectedArrival: iso(T0 + 135),
+            timestamp: iso(T0 + 30),
+          },
+          {
+            lineId: 'dlr',
+            vehicleId: '101',
+            naptanId: '940GZZDLLIM',
+            expectedArrival: iso(T0 + 255),
+            timestamp: iso(T0 + 30),
+          },
+        ],
+      },
+      // Poll 3 (t=100): still approaching Shadwell
+      {
+        rows: [
+          {
+            lineId: 'dlr',
+            vehicleId: '101',
+            naptanId: '940GZZDLSHS',
+            expectedArrival: iso(T0 + 130),
+            timestamp: iso(T0 + 100),
+          },
+          {
+            lineId: 'dlr',
+            vehicleId: '101',
+            naptanId: '940GZZDLLIM',
+            expectedArrival: iso(T0 + 250),
+            timestamp: iso(T0 + 100),
+          },
+        ],
+      },
+      // Poll 4 (t=140): Shadwell disappeared -> arrived Shadwell at T0+130, bracket = 40
+      // runSec = 130 - 10 = 120, bracketWidthSec = 30 + 40 = 70
+      {
+        rows: [
+          {
+            lineId: 'dlr',
+            vehicleId: '101',
+            naptanId: '940GZZDLLIM',
+            expectedArrival: iso(T0 + 250),
+            timestamp: iso(T0 + 140),
+          },
+        ],
+      },
+    ];
+
+    const res = inferHopEvents(polls, { topology });
+    expect(res.events).toHaveLength(1);
+    expect(res.events[0]).toEqual({
+      lineId: 'dlr',
+      vehicleId: '101',
+      from: '940GZZDLBNK',
+      to: '940GZZDLSHS',
+      runSec: 120,
+      kind: 'arrival-to-arrival',
+      bracketWidthSec: 70,
+      observedAt: iso(T0 + 130),
+    });
+  });
+});
+
+describe('inferHopEvents — rejection rules', () => {
+  test('rejects ambiguous vehicle IDs (blank, 000, and conflicting currentLocation in same poll)', () => {
+    const topology = makeTestTopology();
+    const polls: ArrivalPoll[] = [
+      {
+        rows: [
+          { lineId: 'bakerloo', vehicleId: '', currentLocation: 'At Oxford Circus', timestamp: iso(T0) },
+          { lineId: 'bakerloo', vehicleId: '000', currentLocation: 'At Oxford Circus', timestamp: iso(T0) },
+          {
+            lineId: 'bakerloo',
+            vehicleId: '250',
+            currentLocation: 'At Oxford Circus',
+            timestamp: iso(T0),
+          },
+          {
+            lineId: 'bakerloo',
+            vehicleId: '250',
+            currentLocation: 'At Piccadilly Circus',
+            timestamp: iso(T0),
+          },
+        ],
+      },
+    ];
+
+    const res = inferHopEvents(polls, { topology });
+    expect(res.events).toHaveLength(0);
+    expect(res.rejections['ambiguous-id']).toBe(3);
+  });
+
+  test('rejects backwards timestamp and resets active transition', () => {
+    const topology = makeTestTopology();
+    const polls: ArrivalPoll[] = [
+      {
+        rows: [{ lineId: 'bakerloo', vehicleId: '251', currentLocation: 'At Oxford Circus', timestamp: iso(T0 + 60) }],
+      },
+      {
+        rows: [{ lineId: 'bakerloo', vehicleId: '251', currentLocation: 'Left Oxford Circus', timestamp: iso(T0 + 30) }],
+      },
+      {
+        rows: [{ lineId: 'bakerloo', vehicleId: '251', currentLocation: 'At Piccadilly Circus', timestamp: iso(T0 + 90) }],
+      },
+    ];
+
+    const res = inferHopEvents(polls, { topology });
+    expect(res.events).toHaveLength(0);
+    expect(res.rejections['backwards-timestamp']).toBe(1);
+  });
+
+  test('rejects gap > 90s and resets active transition', () => {
+    const topology = makeTestTopology();
+    expect(DEFAULT_MAX_GAP_SEC).toBe(90);
+    const polls: ArrivalPoll[] = [
+      {
+        rows: [{ lineId: 'bakerloo', vehicleId: '252', currentLocation: 'At Oxford Circus', timestamp: iso(T0) }],
+      },
+      {
+        rows: [{ lineId: 'bakerloo', vehicleId: '252', currentLocation: 'Left Oxford Circus', timestamp: iso(T0 + 30) }],
+      },
+      {
+        // Gap of 91s from T0+30 to T0+121
+        rows: [{ lineId: 'bakerloo', vehicleId: '252', currentLocation: 'At Piccadilly Circus', timestamp: iso(T0 + 121) }],
+      },
+    ];
+
+    const res = inferHopEvents(polls, { topology });
+    expect(res.events).toHaveLength(0);
+    expect(res.rejections['gap-too-large']).toBe(1);
+  });
+
+  test('rejects route change (direction flip or destination change) mid-run', () => {
+    const topology = makeTestTopology();
+    const polls: ArrivalPoll[] = [
+      {
+        rows: [
+          {
+            lineId: 'bakerloo',
+            vehicleId: '253',
+            currentLocation: 'At Oxford Circus',
+            direction: 'inbound',
+            destinationNaptanId: '940GZZLUEMB',
+            timestamp: iso(T0),
+          },
+        ],
+      },
+      {
+        rows: [
+          {
+            lineId: 'bakerloo',
+            vehicleId: '253',
+            currentLocation: 'Left Oxford Circus',
+            direction: 'inbound',
+            destinationNaptanId: '940GZZLUEMB',
+            timestamp: iso(T0 + 30),
+          },
+        ],
+      },
+      {
+        rows: [
+          {
+            lineId: 'bakerloo',
+            vehicleId: '253',
+            currentLocation: 'At Piccadilly Circus',
+            direction: 'outbound',
+            destinationNaptanId: '940GZZLUOXC',
+            timestamp: iso(T0 + 90),
+          },
+        ],
+      },
+    ];
+
+    const res = inferHopEvents(polls, { topology });
+    expect(res.events).toHaveLength(0);
+    expect(res.rejections['route-change']).toBe(1);
+  });
+
+  test('rejects unresolved station on both Tube and arrival-only lines', () => {
+    const topology = makeTestTopology();
+    const polls: ArrivalPoll[] = [
+      {
+        rows: [
+          {
+            lineId: 'bakerloo',
+            vehicleId: '254',
+            currentLocation: 'At Mystery Station',
+            timestamp: iso(T0),
+          },
+          {
+            lineId: 'dlr',
+            vehicleId: '102',
+            naptanId: '940GZZUNKNOWN',
+            expectedArrival: iso(T0 + 60),
+            timestamp: iso(T0),
+          },
+        ],
+      },
+    ];
+
+    const res = inferHopEvents(polls, { topology });
+    expect(res.events).toHaveLength(0);
+    expect(res.rejections['unresolved-station']).toBe(2);
+  });
+
+  test('rejects non-adjacent hop on both Tube and arrival-only lines', () => {
+    const topology = makeTestTopology();
+    // Oxford Circus -> Charing Cross skips Piccadilly Circus
+    const polls: ArrivalPoll[] = [
+      {
+        rows: [
+          { lineId: 'bakerloo', vehicleId: '255', currentLocation: 'At Oxford Circus', timestamp: iso(T0) },
+          { lineId: 'dlr', vehicleId: '103', naptanId: '940GZZDLBNK', expectedArrival: iso(T0 + 10), timestamp: iso(T0) },
+          { lineId: 'dlr', vehicleId: '103', naptanId: '940GZZDLLIM', expectedArrival: iso(T0 + 130), timestamp: iso(T0) },
+        ],
+      },
+      {
+        rows: [
+          { lineId: 'bakerloo', vehicleId: '255', currentLocation: 'Left Oxford Circus', timestamp: iso(T0 + 30) },
+          // Bank disappeared -> lastArrival = Bank
+          { lineId: 'dlr', vehicleId: '103', naptanId: '940GZZDLLIM', expectedArrival: iso(T0 + 130), timestamp: iso(T0 + 30) },
+          { lineId: 'dlr', vehicleId: '103', naptanId: '940GZZDLSHS', expectedArrival: iso(T0 + 250), timestamp: iso(T0 + 30) },
+        ],
+      },
+      {
+        rows: [
+          { lineId: 'bakerloo', vehicleId: '255', currentLocation: 'At Charing Cross', timestamp: iso(T0 + 90) },
+          // Limehouse disappeared right after Bank -> Bank -> Limehouse is non-adjacent
+          { lineId: 'dlr', vehicleId: '103', naptanId: '940GZZDLSHS', expectedArrival: iso(T0 + 250), timestamp: iso(T0 + 90) },
+        ],
+      },
+    ];
+
+    const res = inferHopEvents(polls, { topology });
+    expect(res.events).toHaveLength(0);
+    expect(res.rejections['non-adjacent-hop']).toBe(2);
+  });
+});
+
+describe('aggregateHopEvents and tfl-ts/meta/run-times', () => {
+  test('computes flat per-hop p10/p50/p90 and gates on minSamples = 20', () => {
+    expect(DEFAULT_MIN_SAMPLES).toBe(20);
+    const events: HopEvent[] = [];
+
+    // 20 samples for OXC -> PCC (runSec 81..100, dwellSec 21..40) -> included
+    for (let i = 1; i <= 20; i += 1) {
+      events.push({
+        lineId: 'bakerloo',
+        vehicleId: String(i),
+        from: '940GZZLUOXC',
+        to: '940GZZLUPCC',
+        runSec: 80 + i,
+        dwellSec: 20 + i,
+        kind: 'run',
+        bracketWidthSec: 60,
+        observedAt: iso(T0 + i * 30),
+      });
+    }
+
+    // 19 samples for PCC -> CHX -> excluded by minSamples: 20
+    for (let i = 1; i <= 19; i += 1) {
+      events.push({
+        lineId: 'bakerloo',
+        vehicleId: String(100 + i),
+        from: '940GZZLUPCC',
+        to: '940GZZLUCHX',
+        runSec: 70 + i,
+        kind: 'run',
+        bracketWidthSec: 60,
+        observedAt: iso(T0 + i * 30),
+      });
+    }
+
+    const table = aggregateHopEvents(events, {
+      generatedAt: '2026-12-23T00:00:00.000Z',
+      window: { from: iso(T0), to: iso(T0 + 600), polls: 21 },
+    });
+
+    expect(table.format).toBe(RUN_TIMES_FORMAT);
+    expect(table.attribution).toBe(RUN_TIMES_ATTRIBUTION);
+    expect(table.method).toEqual({ resolutionSec: 30, minSamples: 20, statistic: 'median' });
+
+    const hit = runTime(table, 'bakerloo', '940GZZLUOXC', '940GZZLUPCC');
+    expect(hit).toEqual({
+      n: 20,
+      run: [83, 91, 98],
+      dwell: [23, 31, 38],
+      kind: 'run',
+    });
+
+    expect(runTime(table, 'bakerloo', '940GZZLUPCC', '940GZZLUCHX')).toBeUndefined();
+    expect(runTime(table, 'unknown-line', '940GZZLUOXC', '940GZZLUPCC')).toBeUndefined();
+  });
+
+  test('bundled RUN_TIMES conforms to RunTimeTable metadata contract', () => {
+    expect(RUN_TIMES.format).toBe(1);
+    expect(RUN_TIMES.attribution).toBe(
+      'Contains data from Transport for London. Powered by TfL Open Data.',
+    );
+    expect(RUN_TIMES.method.statistic).toBe('median');
+  });
+});
+
+describe('script/buildRunTimes end-to-end on .ndjson and .ndjson.gz fixtures', () => {
+  test('reads uncompressed and gzipped NDJSON polls and writes generated TS module', async () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'tfl-ts-runtimes-'));
+    try {
+      const mkLines = (vehicleId: string, baseSec: number): string[] =>
+        [
+          {
+            receivedAt: baseSec * 1000,
+            rows: [
+              {
+                lineId: 'bakerloo',
+                vehicleId,
+                currentLocation: 'At Oxford Circus',
+                direction: 'inbound',
+                destinationNaptanId: '940GZZLUEAC',
+                timestamp: iso(baseSec),
+              },
+            ],
+          },
+          {
+            receivedAt: (baseSec + 30) * 1000,
+            rows: [
+              {
+                lineId: 'bakerloo',
+                vehicleId,
+                currentLocation: 'Left Oxford Circus',
+                direction: 'inbound',
+                destinationNaptanId: '940GZZLUEAC',
+                timestamp: iso(baseSec + 30),
+              },
+            ],
+          },
+          {
+            receivedAt: (baseSec + 90) * 1000,
+            rows: [
+              {
+                lineId: 'bakerloo',
+                vehicleId,
+                currentLocation: 'At Piccadilly Circus',
+                direction: 'inbound',
+                destinationNaptanId: '940GZZLUEAC',
+                timestamp: iso(baseSec + 90),
+              },
+            ],
+          },
+        ].map((obj) => JSON.stringify(obj));
+
+      const plainFile = path.join(tmpDir, '01.ndjson');
+      const gzFile = path.join(tmpDir, '02.ndjson.gz');
+      const outFile = path.join(tmpDir, 'generated', 'runTimes.ts');
+
+      writeFileSync(plainFile, mkLines('301', T0).join('\n') + '\n', 'utf8');
+      writeFileSync(gzFile, gzipSync(mkLines('302', T0 + 300).join('\n') + '\n'));
+
+      const repoRoot = path.resolve(__dirname, '../..');
+      const tsNodeBin = path.join(repoRoot, 'node_modules', '.bin', 'ts-node');
+      const scriptPath = path.join(repoRoot, 'script', 'buildRunTimes.ts');
+
+      const stdout = execFileSync(
+        tsNodeBin,
+        [
+          scriptPath,
+          '--in',
+          tmpDir,
+          '--out',
+          outFile,
+          '--min-samples',
+          '2',
+          '--generated-at',
+          '2026-12-23T00:00:00.000Z',
+        ],
+        { cwd: repoRoot, encoding: 'utf8' },
+      );
+
+      expect(stdout).toContain('files=2');
+      expect(stdout).toContain('lines=1');
+      expect(stdout).toContain('hops=1');
+
+      const generated = readFileSync(outFile, 'utf8');
+      expect(generated).toContain(RUN_TIMES_ATTRIBUTION);
+      expect(generated).toContain('export const RUN_TIMES_DATA: RunTimeTable =');
+      expect(generated).toContain('"940GZZLUOXC>940GZZLUPCC"');
+      expect(generated).toContain('"n": 2');
+      expect(generated).toContain('"kind": "run"');
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
