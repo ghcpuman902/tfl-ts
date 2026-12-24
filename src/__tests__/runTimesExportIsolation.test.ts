@@ -18,7 +18,7 @@ const bundle = async (entry: string): Promise<{ code: string; inputs: string[] }
   return { code: result.outputFiles[0].text, inputs };
 };
 
-const RUN_TIME_FILES = /(^|\/)src\/(meta\/runTimes\.ts|generated\/runTimes\.ts|learn\/)/;
+const RUN_TIME_FILES = /(^|\/)src\/(meta\/runTimes(?:Schema)?\.ts|generated\/runTimes\.ts|learn\/)/;
 
 describe('tfl-ts/meta/run-times stays out of the other entries', () => {
   test.each(['index.ts', 'meta.ts', 'ui.ts', 'client.ts', 'utils/ui.ts'])(

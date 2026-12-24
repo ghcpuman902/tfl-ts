@@ -2,8 +2,8 @@ import {
   RUN_TIMES_ATTRIBUTION,
   RUN_TIMES_FORMAT,
   hopKey,
-} from '../meta/runTimes';
-import type { HopStat, PercentileTriple, RunTimeKind, RunTimeTable } from '../meta/runTimes';
+} from '../meta/runTimesSchema';
+import type { HopStat, PercentileTriple, RunTimeKind, RunTimeTable } from '../meta/runTimesSchema';
 import type { AggregateHopEventsOptions, HopEvent } from './types';
 
 /** Default minimum sample count required before a hop is emitted into a {@link RunTimeTable}. */

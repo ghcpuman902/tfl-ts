@@ -1,4 +1,4 @@
-import { hopKey } from '../meta/runTimes';
+import { hopKey } from '../meta/runTimesSchema';
 import { createStationNameResolver, parseCurrentLocation } from './location';
 import type { StationNameResolver } from './location';
 import { buildTopologyFromStationSequences } from './topology';
@@ -87,11 +87,25 @@ const resetArrivalOnlyTransition = (state: ArrivalOnlyVehicleState): void => {
 };
 
 /**
+ * Extract the prediction's read timestamp in epoch seconds from either raw TfL
+ * `timing.read` or flattened `read`. Fails closed (`null`) when both are
+ * present and disagree so freshness selection never guesses.
+ */
+const rowReadSec = (row: ArrivalRow): number | null => {
+  const timingRead = parseIsoSec(row.timing?.read);
+  const flatRead = parseIsoSec(row.read);
+  if (timingRead !== null && flatRead !== null) {
+    return timingRead === flatRead ? timingRead : null;
+  }
+  return timingRead ?? flatRead;
+};
+
+/**
  * TfL refreshes each station's prediction board on its own schedule, so one poll
  * can mix a vehicle's current rows with cached rows read up to about a minute
  * earlier, whose `currentLocation` (and sometimes `direction`) is out of date.
- * When every row carries a parseable `read` time, keep only the rows with the
- * latest `read`. Otherwise return the rows unchanged, so disagreement still
+ * When every row carries a parseable read time, keep only the rows with the
+ * latest read time. Otherwise return the rows unchanged, so disagreement still
  * fails closed as ambiguous.
  */
 const freshestRows = (rows: ArrivalRow[]): ArrivalRow[] => {
@@ -99,7 +113,7 @@ const freshestRows = (rows: ArrivalRow[]): ArrivalRow[] => {
   let newest = Number.NEGATIVE_INFINITY;
   const reads: number[] = [];
   for (const row of rows) {
-    const read = parseIsoSec(row.read);
+    const read = rowReadSec(row);
     if (read === null) return rows;
     reads.push(read);
     if (read > newest) newest = read;
@@ -177,9 +191,11 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
 
     // Check within-poll consistency across rows for this (lineId, vehicleId).
     // TfL emits "At Platform" on the current station's own prediction row while
-    // downstream rows carry "At <Station> Platform <N>", so ignore bare "At Platform"
-    // when checking agreement across rows (or fall back to row.naptanId if all rows say it).
+    // downstream rows carry "At <Station> Platform <N>", so allow bare "At Platform"
+    // alongside matching "At <Station>" rows, but reject any mix of "At Platform"
+    // with an "away" location or a different station.
     let locationText: string | null = null;
+    let hasAtPlatformRow = false;
     let atPlatformNaptanId: string | null = null;
     let direction: string | null = null;
     let destinationId: string | null = null;
@@ -188,6 +204,7 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     for (const row of rows) {
       const loc = normField(row.currentLocation);
       if (/^At\s+Platform$/i.test(loc)) {
+        hasAtPlatformRow = true;
         const stopId = normField(row.naptanId);
         if (stopId && topo.stations.has(stopId)) {
           if (atPlatformNaptanId === null) {
@@ -236,7 +253,9 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
 
     const t = sourceTs ?? pollFallbackTs;
     if (t === null) return;
-    recordTimestamp(t);
+    if (pollFallbackTs === null) {
+      recordTimestamp(t);
+    }
 
     if (state.prevTs !== null) {
       if (t < state.prevTs) {
@@ -297,6 +316,16 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
         return;
       }
 
+      if (state.dep !== null && state.dep.stationId === stationId) {
+        // Vehicle returned to its departure station; discard the obsolete departure
+        // without fabricating a fresh dwell arrival time.
+        state.dep = null;
+        state.arrivedAt = null;
+        state.lastAt = { stationId, t };
+        state.lastAway = null;
+        return;
+      }
+
       if (state.dep !== null && state.dep.stationId !== stationId && state.lastAway !== null) {
         const arrTime = (state.lastAway + t) / 2;
         const arrBracket = t - state.lastAway;
@@ -322,6 +351,8 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
           events.push(event);
         }
         state.dep = null;
+      } else if (state.dep !== null) {
+        state.dep = null;
       }
 
       if (state.lastAt === null || state.lastAt.stationId !== stationId) {
@@ -336,6 +367,52 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     }
 
     // parsed.state === 'away'
+    if (hasAtPlatformRow) {
+      rejections['ambiguous-id'] += 1;
+      resetLocationTransition(state);
+      return;
+    }
+
+    const originId = state.dep?.stationId ?? state.lastAt?.stationId ?? null;
+    if (originId !== null) {
+      if (parsed.phase === 'departed') {
+        const depStationId = resolver.resolve(parsed.stationText);
+        if (depStationId === null) {
+          rejections['unresolved-station'] += 1;
+          resetLocationTransition(state);
+          return;
+        }
+        if (depStationId !== originId) {
+          rejections['ambiguous-id'] += 1;
+          resetLocationTransition(state);
+          return;
+        }
+      } else if (parsed.phase === 'approaching') {
+        const approachStationId = resolver.resolve(parsed.stationText);
+        if (approachStationId !== null && approachStationId === originId) {
+          rejections['ambiguous-id'] += 1;
+          resetLocationTransition(state);
+          return;
+        }
+      } else if (parsed.phase === 'between') {
+        const parts = parsed.stationText.split(/\s+and\s+/i);
+        if (parts.length === 2) {
+          const stationA = resolver.resolve(parts[0]);
+          const stationB = resolver.resolve(parts[1]);
+          if (
+            stationA !== null &&
+            stationB !== null &&
+            stationA !== originId &&
+            stationB !== originId
+          ) {
+            rejections['ambiguous-id'] += 1;
+            resetLocationTransition(state);
+            return;
+          }
+        }
+      }
+    }
+
     if (state.lastAt !== null && state.dep === null) {
       const depTime = (state.lastAt.t + t) / 2;
       const depBracket = t - state.lastAt.t;
@@ -383,6 +460,7 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     let direction: string | null = null;
     let destinationId: string | null = null;
     let sourceTs: number | null = null;
+    const seenStops = new Set<string>();
     const currentStops = new Map<string, number>();
 
     for (const row of rows) {
@@ -419,6 +497,7 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
         continue;
       }
 
+      seenStops.add(stopId);
       const expSec = parseIsoSec(row.expectedArrival);
       if (expSec !== null) {
         currentStops.set(stopId, expSec);
@@ -427,7 +506,9 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
 
     const t = sourceTs ?? pollFallbackTs;
     if (t === null) return;
-    recordTimestamp(t);
+    if (pollFallbackTs === null) {
+      recordTimestamp(t);
+    }
 
     const prevTs = state.prevTs;
     if (prevTs !== null) {
@@ -462,10 +543,13 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     if (direction !== null) state.direction = direction;
     if (destinationId !== null) state.destinationId = destinationId;
 
-    if (prevTs !== null && t - prevTs <= maxGapSec && currentStops.size > 0 && state.prevStops.size > 0) {
+    if (prevTs !== null && t - prevTs <= maxGapSec && seenStops.size > 0 && state.prevStops.size > 0) {
       const disappeared: Array<{ stopId: string; arrivalSec: number }> = [];
       for (const [stopId, expSec] of state.prevStops.entries()) {
-        if (!currentStops.has(stopId)) {
+        // Require the stop to have actually left the vehicle's rows (not merely
+        // lost its ETA) and its last expectedArrival to lie within the plausible
+        // observation bracket (never in the future past the current poll time).
+        if (!seenStops.has(stopId) && expSec <= t && expSec >= prevTs - maxGapSec) {
           disappeared.push({ stopId, arrivalSec: expSec });
         }
       }
@@ -513,10 +597,14 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
         (typeof poll.receivedAt === 'number' && Number.isFinite(poll.receivedAt)
           ? poll.receivedAt / 1000
           : null);
+      if (pollFallbackTs !== null) {
+        recordTimestamp(pollFallbackTs);
+      }
 
       const grouped = new Map<string, { lineId: string; vehicleId: string; rows: ArrivalRow[] }>();
 
       for (const row of poll.rows) {
+        if (row.operationType === 2) continue;
         const lineId = normField(row.lineId);
         const vehicleId = normField(row.vehicleId);
         if (!lineId) continue;

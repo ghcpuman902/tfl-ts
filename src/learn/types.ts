@@ -1,4 +1,4 @@
-import type { RunTimeKind } from '../meta/runTimes';
+import type { RunTimeKind } from '../meta/runTimesSchema';
 
 /** Minimal TfL arrival row fields consumed by run-time inference. */
 export interface ArrivalRow {
@@ -14,8 +14,14 @@ export interface ArrivalRow {
   destinationName?: string | null;
   towards?: string | null;
   timeToStation?: number | null;
+  /** TfL operation type (`1` = add/update, `2` = delete). Deleted predictions are ignored. */
+  operationType?: number | null;
   /** ISO time TfL last refreshed this prediction; used to drop stale cached rows within a poll. */
   read?: string | null;
+  /** Raw TfL prediction timing block; `timing.read` is used alongside or instead of top-level `read`. */
+  timing?: {
+    read?: string | null;
+  } | null;
 }
 
 /** One recorded arrivals poll (compatible with raw NDJSON recorder lines). */
