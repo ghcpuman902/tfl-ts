@@ -252,7 +252,7 @@ interface ParsedStationQuery {
 const parseStationQuery = (stationText: string): ParsedStationQuery => {
   // Normalise all Unicode dash/hyphen variants (U+2010..U+2015, U+2212) to ASCII '-'
   // so track codes and separator-delimited qualifiers parse uniformly.
-  const normalizedInput = stationText.replace(/[\u2010-\u2015\u2212]/g, '-');
+  const normalizedInput = stationText.normalize('NFKC').replace(/[\u2010-\u2015\u2212]/g, '-');
   const lineQualifierGroups: Set<string>[] = [];
   const explicitModes = extractModes(normalizedInput);
   let hasUnknownLineQualifier = false;
@@ -286,10 +286,9 @@ const parseStationQuery = (stationText: string): ParsedStationQuery => {
       const m = /^(.*?)\s*(?:\(([^)]+)\)|\[([^\]]+)\])\s*$/.exec(text);
       if (!m) break;
       const inner = m[2] ?? m[3];
-      // Bracketed qualifiers [...] were already inspected in step 1 and are never
-      // part of a canonical station core name; parentheticals preserve non-qualifier
-      // disambiguators such as "(Suburban)".
-      if (m[3] === undefined && !isStrippableTrailingParen(inner)) break;
+      // Only recognised benign qualifiers are stripped, so bracketed station
+      // disambiguators such as "[East]" or "[Suburban]" stay part of the core.
+      if (!isStrippableTrailingParen(inner)) break;
       text = m[1].replace(/[.,;:!?\s]+$/, '').trim();
     }
     return text;
@@ -345,6 +344,20 @@ const parseStationQuery = (stationText: string): ParsedStationQuery => {
   //    their destination station name misread as a line qualifier, while explicit
   //    qualifiers appended inside the heading tail are still inspected.
   let workingText = normalizedInput;
+  // Nested or unbalanced delimiters hide qualifier text from the flat scans
+  // below, so fail closed instead of guessing.
+  let delimiterDepth = 0;
+  for (const ch of normalizedInput) {
+    if (ch === '(' || ch === '[') {
+      delimiterDepth += 1;
+      if (delimiterDepth > 1) hasUnknownLineQualifier = true;
+    } else if (ch === ')' || ch === ']') {
+      delimiterDepth -= 1;
+      if (delimiterDepth < 0) hasUnknownLineQualifier = true;
+    }
+  }
+  if (delimiterDepth !== 0) hasUnknownLineQualifier = true;
+
   const headingMatch = /,?\s*\bheading\s+towards\b(.*)$/i.exec(workingText);
   if (headingMatch) {
     // Parentheticals and brackets were already inspected in step 1; strip them
@@ -354,6 +367,12 @@ const parseStationQuery = (stationText: string): ParsedStationQuery => {
       .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
       .replace(/[.,;:!?\s]+$/, '')
       .trim();
+    // Inspect every separator fragment after the destination clause so a later
+    // benign or unrecognised fragment cannot hide an earlier line qualifier.
+    const headingFragments = headingNoParens.split(/\s*[-/,;:|]\s*/);
+    for (const fragment of headingFragments.slice(1)) {
+      inspectQualifierFragment(fragment);
+    }
     const headingTail = stripTrailingSeparatorQualifiers(headingNoParens);
     const headingPlat = /(?:\bplat?form(?:\s*\d+)?|\b(?:p\d+)\b)(.*)$/i.exec(headingTail);
     if (headingPlat) {
