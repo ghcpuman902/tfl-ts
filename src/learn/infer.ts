@@ -375,10 +375,11 @@ const hasLocationConsistencyConflict = (
 };
 
 /**
- * Exact O(1) semantic conflict summary across every location-mode row ever seen
- * in a timestamp group (stale, fresh, and unreadable). When an unreadable row
- * disables freshness selection, `allConflict` guarantees that no stale conflict
- * is ever lost regardless of arrival order or witness count.
+ * Exact O(1) semantic summary across every location-mode row ever seen in a
+ * timestamp group (stale, fresh, and unreadable). When an unreadable row
+ * disables freshness selection, these summary fields are authoritative so no
+ * stale location, platform, direction, or destination evidence is ever lost
+ * regardless of arrival order or row count.
  */
 interface LocationFreshBucket {
   allReadable: boolean;
@@ -386,6 +387,10 @@ interface LocationFreshBucket {
   rows: ArrivalRow[];
   seen: Set<string>;
   overflowed: boolean;
+  /** True iff at least one currently retained row in `rows` carries a real timestamp. */
+  hasRetainedTimedRow: boolean;
+  /** True iff any row ever added to this bucket carried a real timestamp. */
+  hasAnyTimedRow: boolean;
   allConflict: boolean;
   hasNamed: boolean;
   namedLoc: string | null;
@@ -396,8 +401,6 @@ interface LocationFreshBucket {
   atPlatformNaptanId: string | null;
   direction: string | null;
   destinationId: string | null;
-  /** At most 4 stale witness rows (first setter of named, atPlatform, direction, destination). */
-  witnesses: ArrivalRow[];
 }
 
 const createLocationFreshBucket = (): LocationFreshBucket => ({
@@ -406,6 +409,8 @@ const createLocationFreshBucket = (): LocationFreshBucket => ({
   rows: [],
   seen: new Set(),
   overflowed: false,
+  hasRetainedTimedRow: false,
+  hasAnyTimedRow: false,
   allConflict: false,
   hasNamed: false,
   namedLoc: null,
@@ -416,29 +421,22 @@ const createLocationFreshBucket = (): LocationFreshBucket => ({
   atPlatformNaptanId: null,
   direction: null,
   destinationId: null,
-  witnesses: [],
 });
 
 const updateLocationSummary = (
   bucket: LocationFreshBucket,
   row: ArrivalRow,
   resolver: StationNameResolver,
-  recordWitness: boolean,
 ): void => {
   if (bucket.allConflict) return;
-  let contributedField = false;
 
   const loc = normField(row.currentLocation);
   if (/^At\s+Platform$/i.test(loc)) {
-    if (!bucket.hasAtPlatform) {
-      bucket.hasAtPlatform = true;
-      contributedField = true;
-    }
+    bucket.hasAtPlatform = true;
     const stopId = normField(row.naptanId);
     if (stopId) {
       if (bucket.atPlatformNaptanId === null) {
         bucket.atPlatformNaptanId = stopId;
-        contributedField = true;
       } else if (bucket.atPlatformNaptanId !== stopId) {
         bucket.allConflict = true;
         return;
@@ -455,7 +453,6 @@ const updateLocationSummary = (
       bucket.namedState = parsed?.state ?? null;
       bucket.namedAtStationId =
         parsed?.state === 'at' ? resolver.resolve(parsed.stationText) : null;
-      contributedField = true;
     } else if (rowKey !== null && bucket.namedResolvedKey !== null && rowKey === bucket.namedResolvedKey) {
       // Equivalent resolved locations agree.
     } else if (rowKey === null && bucket.namedResolvedKey === null && loc === bucket.namedLoc) {
@@ -486,7 +483,6 @@ const updateLocationSummary = (
   if (dir) {
     if (bucket.direction === null) {
       bucket.direction = dir;
-      contributedField = true;
     } else if (dir !== bucket.direction) {
       bucket.allConflict = true;
       return;
@@ -497,15 +493,10 @@ const updateLocationSummary = (
   if (dest) {
     if (bucket.destinationId === null) {
       bucket.destinationId = dest;
-      contributedField = true;
     } else if (dest !== bucket.destinationId) {
       bucket.allConflict = true;
       return;
     }
-  }
-
-  if (recordWitness && contributedField && bucket.witnesses.length < 4) {
-    bucket.witnesses.push(row);
   }
 };
 
@@ -513,53 +504,54 @@ const addRowToLocationBucket = (
   bucket: LocationFreshBucket,
   row: ArrivalRow,
   resolver: StationNameResolver,
+  isTimed: boolean,
 ): void => {
   if (bucket.overflowed) return;
   const sig = rowSignature(row);
-  if (bucket.seen.has(sig)) return;
+  if (bucket.seen.has(sig)) {
+    if (isTimed) {
+      bucket.hasAnyTimedRow = true;
+      bucket.hasRetainedTimedRow = true;
+    }
+    return;
+  }
+
+  if (isTimed) {
+    bucket.hasAnyTimedRow = true;
+  }
 
   const read = rowReadSec(row);
   if (read === null) {
-    updateLocationSummary(bucket, row, resolver, false);
-    if (bucket.allReadable) {
-      bucket.allReadable = false;
-      for (const w of bucket.witnesses) {
-        const wSig = rowSignature(w);
-        if (!bucket.seen.has(wSig)) {
-          bucket.seen.add(wSig);
-          bucket.rows.push(w);
-        }
-      }
-      bucket.witnesses = [];
-    }
+    updateLocationSummary(bucket, row, resolver);
+    bucket.allReadable = false;
+    if (isTimed) bucket.hasRetainedTimedRow = true;
     bucket.seen.add(sig);
     bucket.rows.push(row);
   } else if (bucket.allReadable) {
     if (bucket.rows.length === 0) {
-      updateLocationSummary(bucket, row, resolver, false);
+      updateLocationSummary(bucket, row, resolver);
       bucket.maxRead = read;
+      bucket.hasRetainedTimedRow = isTimed;
       bucket.seen.add(sig);
       bucket.rows.push(row);
     } else if (read < bucket.maxRead) {
-      updateLocationSummary(bucket, row, resolver, true);
+      updateLocationSummary(bucket, row, resolver);
       return;
     } else if (read > bucket.maxRead) {
-      for (const prev of bucket.rows) {
-        if (bucket.witnesses.length < 4) {
-          bucket.witnesses.push(prev);
-        }
-      }
-      updateLocationSummary(bucket, row, resolver, false);
+      updateLocationSummary(bucket, row, resolver);
       bucket.rows = [row];
       bucket.seen = new Set([sig]);
       bucket.maxRead = read;
+      bucket.hasRetainedTimedRow = isTimed;
     } else {
-      updateLocationSummary(bucket, row, resolver, false);
+      updateLocationSummary(bucket, row, resolver);
+      if (isTimed) bucket.hasRetainedTimedRow = true;
       bucket.seen.add(sig);
       bucket.rows.push(row);
     }
   } else {
-    updateLocationSummary(bucket, row, resolver, false);
+    updateLocationSummary(bucket, row, resolver);
+    if (isTimed) bucket.hasRetainedTimedRow = true;
     bucket.seen.add(sig);
     bucket.rows.push(row);
   }
@@ -568,13 +560,14 @@ const addRowToLocationBucket = (
     bucket.overflowed = true;
     bucket.rows = [];
     bucket.seen.clear();
-    bucket.witnesses = [];
   }
 };
 
 /**
- * Exact O(1) semantic conflict summary across every arrival-only row ever seen
- * for a single stop inside a cluster (stale, fresh, and unreadable).
+ * Exact O(1) semantic summary across every arrival-only row ever seen for a
+ * single stop inside a cluster (stale, fresh, and unreadable). When an
+ * unreadable row disables freshness selection, these fields are authoritative
+ * for route, ETA, and effective timestamp range reconciliation.
  */
 interface ArrivalStopFreshBucket {
   allReadable: boolean;
@@ -587,9 +580,8 @@ interface ArrivalStopFreshBucket {
   destinationId: string | null;
   hasExp: boolean;
   expSec: number | null;
+  minEffectiveTs: number | null;
   maxEffectiveTs: number | null;
-  /** At most 4 stale witness rows (first setter of direction, destination, expSec, maxEffectiveTs). */
-  witnesses: TimedArrivalRow[];
 }
 
 const createArrivalStopFreshBucket = (): ArrivalStopFreshBucket => ({
@@ -603,23 +595,28 @@ const createArrivalStopFreshBucket = (): ArrivalStopFreshBucket => ({
   destinationId: null,
   hasExp: false,
   expSec: null,
+  minEffectiveTs: null,
   maxEffectiveTs: null,
-  witnesses: [],
 });
 
 const updateArrivalStopSummary = (
   bucket: ArrivalStopFreshBucket,
   item: TimedArrivalRow,
-  recordWitness: boolean,
 ): void => {
+  if (item.effectiveTs !== null) {
+    if (bucket.minEffectiveTs === null || item.effectiveTs < bucket.minEffectiveTs) {
+      bucket.minEffectiveTs = item.effectiveTs;
+    }
+    if (bucket.maxEffectiveTs === null || item.effectiveTs > bucket.maxEffectiveTs) {
+      bucket.maxEffectiveTs = item.effectiveTs;
+    }
+  }
   if (bucket.allConflict) return;
-  let contributedField = false;
 
   const dir = normField(item.row.direction);
   if (dir) {
     if (bucket.direction === null) {
       bucket.direction = dir;
-      contributedField = true;
     } else if (dir !== bucket.direction) {
       bucket.allConflict = true;
       return;
@@ -630,7 +627,6 @@ const updateArrivalStopSummary = (
   if (dest) {
     if (bucket.destinationId === null) {
       bucket.destinationId = dest;
-      contributedField = true;
     } else if (dest !== bucket.destinationId) {
       bucket.allConflict = true;
       return;
@@ -641,22 +637,9 @@ const updateArrivalStopSummary = (
   if (!bucket.hasExp) {
     bucket.hasExp = true;
     bucket.expSec = expSec;
-    contributedField = true;
   } else if (bucket.expSec !== expSec) {
     bucket.allConflict = true;
     return;
-  }
-
-  if (
-    item.effectiveTs !== null &&
-    (bucket.maxEffectiveTs === null || item.effectiveTs > bucket.maxEffectiveTs)
-  ) {
-    bucket.maxEffectiveTs = item.effectiveTs;
-    contributedField = true;
-  }
-
-  if (recordWitness && contributedField && bucket.witnesses.length < 4) {
-    bucket.witnesses.push(item);
   }
 };
 
@@ -670,46 +653,31 @@ const addRowToArrivalStopBucket = (
 
   const read = rowReadSec(item.row);
   if (read === null) {
-    updateArrivalStopSummary(bucket, item, false);
-    if (bucket.allReadable) {
-      bucket.allReadable = false;
-      for (const w of bucket.witnesses) {
-        const wSig = arrivalRowSignature(w.row, w.effectiveTs);
-        if (!bucket.seen.has(wSig)) {
-          bucket.seen.add(wSig);
-          bucket.items.push(w);
-        }
-      }
-      bucket.witnesses = [];
-    }
+    updateArrivalStopSummary(bucket, item);
+    bucket.allReadable = false;
     bucket.seen.add(sig);
     bucket.items.push(item);
   } else if (bucket.allReadable) {
     if (bucket.items.length === 0) {
-      updateArrivalStopSummary(bucket, item, false);
+      updateArrivalStopSummary(bucket, item);
       bucket.maxRead = read;
       bucket.seen.add(sig);
       bucket.items.push(item);
     } else if (read < bucket.maxRead) {
-      updateArrivalStopSummary(bucket, item, true);
+      updateArrivalStopSummary(bucket, item);
       return;
     } else if (read > bucket.maxRead) {
-      for (const prev of bucket.items) {
-        if (bucket.witnesses.length < 4) {
-          bucket.witnesses.push(prev);
-        }
-      }
-      updateArrivalStopSummary(bucket, item, false);
+      updateArrivalStopSummary(bucket, item);
       bucket.items = [item];
       bucket.seen = new Set([sig]);
       bucket.maxRead = read;
     } else {
-      updateArrivalStopSummary(bucket, item, false);
+      updateArrivalStopSummary(bucket, item);
       bucket.seen.add(sig);
       bucket.items.push(item);
     }
   } else {
-    updateArrivalStopSummary(bucket, item, false);
+    updateArrivalStopSummary(bucket, item);
     bucket.seen.add(sig);
     bucket.items.push(item);
   }
@@ -718,7 +686,6 @@ const addRowToArrivalStopBucket = (
     bucket.overflowed = true;
     bucket.items = [];
     bucket.seen.clear();
-    bucket.witnesses = [];
   }
 };
 
@@ -731,12 +698,23 @@ const mergeArrivalStopBuckets = (
     target.overflowed = true;
     target.items = [];
     target.seen.clear();
-    target.witnesses = [];
     return;
   }
+
+  if (source.minEffectiveTs !== null) {
+    if (target.minEffectiveTs === null || source.minEffectiveTs < target.minEffectiveTs) {
+      target.minEffectiveTs = source.minEffectiveTs;
+    }
+  }
+  if (source.maxEffectiveTs !== null) {
+    if (target.maxEffectiveTs === null || source.maxEffectiveTs > target.maxEffectiveTs) {
+      target.maxEffectiveTs = source.maxEffectiveTs;
+    }
+  }
+
   if (source.allConflict) {
     target.allConflict = true;
-  } else {
+  } else if (!target.allConflict) {
     if (source.direction !== null) {
       if (target.direction === null) target.direction = source.direction;
       else if (target.direction !== source.direction) target.allConflict = true;
@@ -753,18 +731,39 @@ const mergeArrivalStopBuckets = (
         target.allConflict = true;
       }
     }
-    if (
-      source.maxEffectiveTs !== null &&
-      (target.maxEffectiveTs === null || source.maxEffectiveTs > target.maxEffectiveTs)
-    ) {
-      target.maxEffectiveTs = source.maxEffectiveTs;
+  }
+
+  if (target.allReadable && source.allReadable) {
+    if (source.items.length === 0) {
+      // Nothing to copy.
+    } else if (target.items.length === 0 || source.maxRead > target.maxRead) {
+      target.items = [...source.items];
+      target.seen = new Set(source.seen);
+      target.maxRead = source.maxRead;
+    } else if (source.maxRead === target.maxRead) {
+      for (const item of source.items) {
+        const sig = arrivalRowSignature(item.row, item.effectiveTs);
+        if (!target.seen.has(sig)) {
+          target.seen.add(sig);
+          target.items.push(item);
+        }
+      }
+    }
+  } else {
+    target.allReadable = false;
+    for (const item of source.items) {
+      const sig = arrivalRowSignature(item.row, item.effectiveTs);
+      if (!target.seen.has(sig)) {
+        target.seen.add(sig);
+        target.items.push(item);
+      }
     }
   }
-  for (const w of source.witnesses) {
-    addRowToArrivalStopBucket(target, w);
-  }
-  for (const item of source.items) {
-    addRowToArrivalStopBucket(target, item);
+
+  if (target.items.length > MAX_PENDING_ROWS_PER_GROUP) {
+    target.overflowed = true;
+    target.items = [];
+    target.seen.clear();
   }
 };
 
@@ -776,6 +775,14 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
   const topologyMap: ReadonlyMap<string, LineTopology> =
     options.topology ?? buildTopologyFromStationSequences();
   const maxGapSec = options.maxGapSec ?? DEFAULT_MAX_GAP_SEC;
+  if (
+    options.reorderWindowSec !== undefined &&
+    (!Number.isFinite(options.reorderWindowSec) || options.reorderWindowSec < 0)
+  ) {
+    throw new RangeError(
+      `reorderWindowSec must be a finite non-negative number (got ${String(options.reorderWindowSec)})`,
+    );
+  }
   const reorderWindowSec =
     options.reorderWindowSec ?? Math.max(maxGapSec, DEFAULT_REORDER_WINDOW_SEC);
   const arrivalOnlyLines = options.arrivalOnlyLines ?? DEFAULT_ARRIVAL_ONLY_LINES;
@@ -819,16 +826,27 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     resetAfter: boolean;
   }
 
+  interface LocationPollSpan {
+    id: number;
+    minTs: number;
+    maxTs: number;
+    memberIds: Set<number>;
+    pendingBackwardsIds: Set<number>;
+  }
+
   interface LocationPendingBuffer {
     groups: Map<number, PendingLocationGroup>;
     orderedTs: number[];
     head: number;
+    spans: LocationPollSpan[];
+    spanHead: number;
     maxSeenTs: number | null;
     committedTs: number | null;
     lastBackwardsTs: number | null;
   }
 
   interface ArrivalOnlyCluster {
+    id: number;
     minTs: number;
     maxTs: number;
     lineId: string;
@@ -837,8 +855,12 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     unresolvedRows: TimedArrivalRow[];
     unresolvedSeen: Set<string>;
     overflowed: boolean;
-    resetAfter: boolean;
+    permanentResetAfter: boolean;
+    memberIds: Set<number>;
+    pendingBackwardsIds: Set<number>;
   }
+
+  let nextSpanId = 1;
 
   interface ArrivalOnlyPendingBuffer {
     clusters: ArrivalOnlyCluster[];
@@ -876,6 +898,8 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
         groups: new Map(),
         orderedTs: [],
         head: 0,
+        spans: [],
+        spanHead: 0,
         maxSeenTs: null,
         committedTs: null,
         lastBackwardsTs: null,
@@ -998,7 +1022,10 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
   ): void => {
     target.minTs = Math.min(target.minTs, source.minTs);
     target.maxTs = Math.max(target.maxTs, source.maxTs);
-    target.resetAfter = target.resetAfter || source.resetAfter;
+    target.permanentResetAfter = target.permanentResetAfter || source.permanentResetAfter;
+    for (const id of source.memberIds) target.memberIds.add(id);
+    for (const id of source.pendingBackwardsIds) target.pendingBackwardsIds.add(id);
+    for (const id of target.memberIds) target.pendingBackwardsIds.delete(id);
     if (target.overflowed) return;
     if (source.overflowed) {
       target.overflowed = true;
@@ -1038,21 +1065,13 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     }
   };
 
-  const collectArrivalClusterRows = (cluster: ArrivalOnlyCluster): TimedArrivalRow[] => {
-    const out: TimedArrivalRow[] = [];
-    for (const bucket of cluster.stopBuckets.values()) {
-      for (const item of bucket.items) out.push(item);
-    }
-    for (const item of cluster.unresolvedRows) out.push(item);
-    return out;
-  };
-
   const processLocationVehicle = (
     key: string,
     lineId: string,
     vehicleId: string,
     rows: ArrivalRow[],
     pollFallbackTs: number | null,
+    summaryOverride?: LocationFreshBucket,
   ): void => {
     const topo = topologyMap.get(lineId);
     const resolver = getResolver(lineId);
@@ -1060,7 +1079,7 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
 
     const state = getOrCreateLocationState(key);
 
-    rows = freshestRows(rows);
+    rows = summaryOverride ? [] : freshestRows(rows);
 
     // Check within-poll consistency across rows for this (lineId, vehicleId).
     // TfL emits "At Platform" on the current station's own prediction row while
@@ -1143,6 +1162,15 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
       if (rowTs !== null && (sourceTs === null || rowTs > sourceTs)) {
         sourceTs = rowTs;
       }
+    }
+
+    if (summaryOverride) {
+      locationText = summaryOverride.hasNamed ? summaryOverride.namedLoc : null;
+      hasAtPlatformRow = summaryOverride.hasAtPlatform;
+      atPlatformNaptanId = summaryOverride.atPlatformNaptanId;
+      direction = summaryOverride.direction;
+      destinationId = summaryOverride.destinationId;
+      sourceTs = pollFallbackTs;
     }
 
     if (hasAtPlatformRow && locationText !== null) {
@@ -1364,6 +1392,7 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     lineId: string,
     vehicleId: string,
     items: TimedArrivalRow[],
+    clusterOverride?: ArrivalOnlyCluster,
   ): void => {
     const topo = topologyMap.get(lineId);
     if (!topo) return;
@@ -1371,93 +1400,188 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     const state = getOrCreateArrivalOnlyState(key);
 
     const seenStops = new Set<string>();
-    const itemsByStop = new Map<string, TimedArrivalRow[]>();
     const unresolvedItems: TimedArrivalRow[] = [];
-
-    for (const item of items) {
-      const stopId = normField(item.row.naptanId);
-      if (!stopId || !topo.stations.has(stopId)) {
-        rejections['unresolved-station'] += 1;
-        unresolvedItems.push(item);
-        continue;
-      }
-
-      seenStops.add(stopId);
-      let stopItems = itemsByStop.get(stopId);
-      if (!stopItems) {
-        stopItems = [];
-        itemsByStop.set(stopId, stopItems);
-      }
-      stopItems.push(item);
-    }
 
     let direction: string | null = null;
     let destinationId: string | null = null;
     let sourceTs: number | null = null;
     const currentStops = new Map<string, number>();
 
-    for (const [stopId, stopItems] of itemsByStop.entries()) {
-      // Freshness filter preserving each item's effectiveTs.
-      let freshStopItems = stopItems;
-      if (stopItems.length >= 2) {
-        let newest = Number.NEGATIVE_INFINITY;
-        let allReadable = true;
-        const reads: number[] = [];
-        for (const item of stopItems) {
-          const read = rowReadSec(item.row);
-          if (read === null) {
-            allReadable = false;
-            break;
-          }
-          reads.push(read);
-          if (read > newest) newest = read;
-        }
-        if (allReadable) {
-          const filtered = stopItems.filter((_, i) => reads[i] === newest);
-          if (filtered.length > 0) freshStopItems = filtered;
-        }
+    let globalNewestRead = Number.NEGATIVE_INFINITY;
+    let globalAllReadable = true;
+
+    if (clusterOverride) {
+      for (const item of clusterOverride.unresolvedRows) {
+        rejections['unresolved-station'] += 1;
+        unresolvedItems.push(item);
+        const read = rowReadSec(item.row);
+        if (read === null) globalAllReadable = false;
+        else if (read > globalNewestRead) globalNewestRead = read;
       }
 
-      let resolvedExp: number | null | undefined = undefined;
-      for (const item of freshStopItems) {
-        const { row, effectiveTs } = item;
-        const dir = normField(row.direction);
-        if (dir) {
-          if (direction === null) {
-            direction = dir;
-          } else if (dir !== direction) {
+      for (const [stopId, bucket] of clusterOverride.stopBuckets.entries()) {
+        seenStops.add(stopId);
+        if (!bucket.allReadable) {
+          globalAllReadable = false;
+          if (bucket.allConflict) {
+            rejections['ambiguous-id'] += 1;
+            resetArrivalOnlyTransition(state);
+            return;
+          }
+          if (bucket.direction !== null) {
+            if (direction === null) direction = bucket.direction;
+            else if (bucket.direction !== direction) {
+              rejections['ambiguous-id'] += 1;
+              resetArrivalOnlyTransition(state);
+              return;
+            }
+          }
+          if (bucket.destinationId !== null) {
+            if (destinationId === null) destinationId = bucket.destinationId;
+            else if (bucket.destinationId !== destinationId) {
+              rejections['ambiguous-id'] += 1;
+              resetArrivalOnlyTransition(state);
+              return;
+            }
+          }
+          if (
+            bucket.maxEffectiveTs !== null &&
+            (sourceTs === null || bucket.maxEffectiveTs > sourceTs)
+          ) {
+            sourceTs = bucket.maxEffectiveTs;
+          }
+          if (bucket.hasExp && bucket.expSec !== null) {
+            currentStops.set(stopId, bucket.expSec);
+          }
+        } else {
+          if (bucket.items.length > 0 && bucket.maxRead > globalNewestRead) {
+            globalNewestRead = bucket.maxRead;
+          }
+          let resolvedExp: number | null | undefined = undefined;
+          for (const item of bucket.items) {
+            const { row, effectiveTs } = item;
+            const dir = normField(row.direction);
+            if (dir) {
+              if (direction === null) direction = dir;
+              else if (dir !== direction) {
+                rejections['ambiguous-id'] += 1;
+                resetArrivalOnlyTransition(state);
+                return;
+              }
+            }
+            const dest = normField(row.destinationNaptanId);
+            if (dest) {
+              if (destinationId === null) destinationId = dest;
+              else if (dest !== destinationId) {
+                rejections['ambiguous-id'] += 1;
+                resetArrivalOnlyTransition(state);
+                return;
+              }
+            }
+            if (effectiveTs !== null && (sourceTs === null || effectiveTs > sourceTs)) {
+              sourceTs = effectiveTs;
+            }
+            const expSec = parseIsoSec(row.expectedArrival);
+            if (resolvedExp === undefined) {
+              resolvedExp = expSec;
+            } else if (resolvedExp !== expSec) {
+              rejections['ambiguous-id'] += 1;
+              resetArrivalOnlyTransition(state);
+              return;
+            }
+          }
+          if (resolvedExp !== undefined && resolvedExp !== null) {
+            currentStops.set(stopId, resolvedExp);
+          }
+        }
+      }
+    } else {
+      const itemsByStop = new Map<string, TimedArrivalRow[]>();
+
+      for (const item of items) {
+        const read = rowReadSec(item.row);
+        if (read === null) globalAllReadable = false;
+        else if (read > globalNewestRead) globalNewestRead = read;
+
+        const stopId = normField(item.row.naptanId);
+        if (!stopId || !topo.stations.has(stopId)) {
+          rejections['unresolved-station'] += 1;
+          unresolvedItems.push(item);
+          continue;
+        }
+
+        seenStops.add(stopId);
+        let stopItems = itemsByStop.get(stopId);
+        if (!stopItems) {
+          stopItems = [];
+          itemsByStop.set(stopId, stopItems);
+        }
+        stopItems.push(item);
+      }
+
+      for (const [stopId, stopItems] of itemsByStop.entries()) {
+        // Freshness filter preserving each item's effectiveTs.
+        let freshStopItems = stopItems;
+        if (stopItems.length >= 2) {
+          let newest = Number.NEGATIVE_INFINITY;
+          let allReadable = true;
+          const reads: number[] = [];
+          for (const item of stopItems) {
+            const read = rowReadSec(item.row);
+            if (read === null) {
+              allReadable = false;
+              break;
+            }
+            reads.push(read);
+            if (read > newest) newest = read;
+          }
+          if (allReadable) {
+            const filtered = stopItems.filter((_, i) => reads[i] === newest);
+            if (filtered.length > 0) freshStopItems = filtered;
+          }
+        }
+
+        let resolvedExp: number | null | undefined = undefined;
+        for (const item of freshStopItems) {
+          const { row, effectiveTs } = item;
+          const dir = normField(row.direction);
+          if (dir) {
+            if (direction === null) {
+              direction = dir;
+            } else if (dir !== direction) {
+              rejections['ambiguous-id'] += 1;
+              resetArrivalOnlyTransition(state);
+              return;
+            }
+          }
+
+          const dest = normField(row.destinationNaptanId);
+          if (dest) {
+            if (destinationId === null) {
+              destinationId = dest;
+            } else if (dest !== destinationId) {
+              rejections['ambiguous-id'] += 1;
+              resetArrivalOnlyTransition(state);
+              return;
+            }
+          }
+
+          if (effectiveTs !== null && (sourceTs === null || effectiveTs > sourceTs)) {
+            sourceTs = effectiveTs;
+          }
+
+          const expSec = parseIsoSec(row.expectedArrival);
+          if (resolvedExp === undefined) {
+            resolvedExp = expSec;
+          } else if (resolvedExp !== expSec) {
             rejections['ambiguous-id'] += 1;
             resetArrivalOnlyTransition(state);
             return;
           }
         }
-
-        const dest = normField(row.destinationNaptanId);
-        if (dest) {
-          if (destinationId === null) {
-            destinationId = dest;
-          } else if (dest !== destinationId) {
-            rejections['ambiguous-id'] += 1;
-            resetArrivalOnlyTransition(state);
-            return;
-          }
+        if (resolvedExp !== undefined && resolvedExp !== null) {
+          currentStops.set(stopId, resolvedExp);
         }
-
-        if (effectiveTs !== null && (sourceTs === null || effectiveTs > sourceTs)) {
-          sourceTs = effectiveTs;
-        }
-
-        const expSec = parseIsoSec(row.expectedArrival);
-        if (resolvedExp === undefined) {
-          resolvedExp = expSec;
-        } else if (resolvedExp !== expSec) {
-          rejections['ambiguous-id'] += 1;
-          resetArrivalOnlyTransition(state);
-          return;
-        }
-      }
-      if (resolvedExp !== undefined && resolvedExp !== null) {
-        currentStops.set(stopId, resolvedExp);
       }
     }
 
@@ -1466,21 +1590,11 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     // destination take part in the route consistency checks. Stale unresolved
     // duplicates are ignored, as stale resolved duplicates are.
     if (unresolvedItems.length > 0) {
-      let newestRead = Number.NEGATIVE_INFINITY;
-      let allReadable = true;
-      for (const item of items) {
-        const read = rowReadSec(item.row);
-        if (read === null) {
-          allReadable = false;
-          break;
-        }
-        if (read > newestRead) newestRead = read;
-      }
       for (const item of unresolvedItems) {
         const { row } = item;
-        if (allReadable) {
+        if (globalAllReadable) {
           const read = rowReadSec(row);
-          if (read !== null && read < newestRead) continue;
+          if (read !== null && read < globalNewestRead) continue;
         }
         const dir = normField(row.direction);
         if (dir) {
@@ -1612,6 +1726,74 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     state.prevStops = currentStops;
   };
 
+  const recordLocationPollSpan = (
+    buf: LocationPendingBuffer,
+    pollMinTs: number,
+    pollMaxTs: number,
+  ): void => {
+    const len = buf.spans.length;
+    if (buf.spanHead === len || pollMinTs > buf.spans[len - 1].maxTs) {
+      const id = nextSpanId++;
+      buf.spans.push({
+        id,
+        minTs: pollMinTs,
+        maxTs: pollMaxTs,
+        memberIds: new Set([id]),
+        pendingBackwardsIds: new Set(),
+      });
+      return;
+    }
+
+    // Binary search for the first span with span.maxTs >= pollMinTs.
+    let lo = buf.spanHead;
+    let hi = len;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (buf.spans[mid].maxTs < pollMinTs) lo = mid + 1;
+      else hi = mid;
+    }
+
+    if (lo < len && buf.spans[lo].minTs <= pollMaxTs) {
+      // Overlapping or bridging poll inside the reorder window: merge spans and
+      // clear any provisional backwards anomalies resolved by the merge.
+      let lastOverlap = lo;
+      while (lastOverlap + 1 < len && buf.spans[lastOverlap + 1].minTs <= pollMaxTs) {
+        lastOverlap += 1;
+      }
+      const merged = buf.spans[lo];
+      merged.minTs = Math.min(merged.minTs, pollMinTs);
+      merged.maxTs = Math.max(merged.maxTs, pollMaxTs);
+      for (let i = lo + 1; i <= lastOverlap; i += 1) {
+        const other = buf.spans[i];
+        merged.minTs = Math.min(merged.minTs, other.minTs);
+        merged.maxTs = Math.max(merged.maxTs, other.maxTs);
+        for (const id of other.memberIds) merged.memberIds.add(id);
+        for (const id of other.pendingBackwardsIds) merged.pendingBackwardsIds.add(id);
+      }
+      for (const id of merged.memberIds) merged.pendingBackwardsIds.delete(id);
+      if (lastOverlap > lo) {
+        buf.spans.splice(lo + 1, lastOverlap - lo);
+      }
+      return;
+    }
+
+    // Disjoint earlier poll inside the reorder window: insert in sorted order
+    // and provisionally flag the anomaly on the latest open span.
+    const id = nextSpanId++;
+    const span: LocationPollSpan = {
+      id,
+      minTs: pollMinTs,
+      maxTs: pollMaxTs,
+      memberIds: new Set([id]),
+      pendingBackwardsIds: new Set(),
+    };
+    buf.spans.splice(lo, 0, span);
+    const latestSpan = buf.spans[buf.spans.length - 1];
+    if (latestSpan && latestSpan !== span) {
+      latestSpan.pendingBackwardsIds.add(id);
+    }
+  };
+
   const flushLocationGroup = (
     key: string,
     buf: LocationPendingBuffer,
@@ -1625,11 +1807,35 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
       }
       resetLocationTransition(state);
       state.prevTs = state.prevTs === null ? group.t : Math.max(state.prevTs, group.t);
+    } else if (!group.bucket.allReadable) {
+      if (group.bucket.hasAnyTimedRow) {
+        processLocationVehicle(key, group.lineId, group.vehicleId, [], group.t, group.bucket);
+      }
+    } else if (!group.bucket.hasRetainedTimedRow) {
+      // Every timed row at this timestamp was superseded by a fresher untimed
+      // row: never let an untimed location inherit a stale observation timestamp.
+      resetLocationTransition(state);
+      state.prevTs = state.prevTs === null ? group.t : Math.max(state.prevTs, group.t);
     } else {
       processLocationVehicle(key, group.lineId, group.vehicleId, group.bucket.rows, group.t);
     }
     buf.committedTs = buf.committedTs === null ? group.t : Math.max(buf.committedTs, group.t);
-    if (group.resetAfter) {
+
+    let spanResetAfter = false;
+    while (buf.spanHead < buf.spans.length && buf.spans[buf.spanHead].maxTs <= group.t) {
+      const span = buf.spans[buf.spanHead];
+      buf.spanHead += 1;
+      if (span.pendingBackwardsIds.size > 0) {
+        rejections['backwards-timestamp'] += span.pendingBackwardsIds.size;
+        spanResetAfter = true;
+      }
+    }
+    if (buf.spanHead > 64 && buf.spanHead * 2 >= buf.spans.length) {
+      buf.spans = buf.spans.slice(buf.spanHead);
+      buf.spanHead = 0;
+    }
+
+    if (group.resetAfter || spanResetAfter) {
       resetLocationTransition(state);
     }
   };
@@ -1674,16 +1880,14 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
       resetArrivalOnlyTransition(state);
       state.prevTs = state.prevTs === null ? cluster.maxTs : Math.max(state.prevTs, cluster.maxTs);
     } else {
-      processArrivalOnlyVehicle(
-        key,
-        cluster.lineId,
-        cluster.vehicleId,
-        collectArrivalClusterRows(cluster),
-      );
+      processArrivalOnlyVehicle(key, cluster.lineId, cluster.vehicleId, [], cluster);
     }
     buf.committedTs =
       buf.committedTs === null ? cluster.maxTs : Math.max(buf.committedTs, cluster.maxTs);
-    if (cluster.resetAfter) {
+    if (cluster.pendingBackwardsIds.size > 0) {
+      rejections['backwards-timestamp'] += cluster.pendingBackwardsIds.size;
+      resetArrivalOnlyTransition(state);
+    } else if (cluster.permanentResetAfter) {
       resetArrivalOnlyTransition(state);
     }
   };
@@ -1722,16 +1926,14 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     const buf = getOrCreateLocationBuffer(key);
 
     // Group ALL rows by effective timestamp BEFORE freshness pruning so stale
-    // rows at the same timestamp still feed each group's exact O(1) conflict
-    // summary (preventing within-poll pruning from losing stale conflicts when
-    // a later unreadable row disables freshness selection).
-    const untimedRows: ArrivalRow[] = [];
+    // rows at the same timestamp still feed each group's exact O(1) summary.
+    const rawUntimedRows: ArrivalRow[] = [];
     const byTs = new Map<number, ArrivalRow[]>();
 
     for (const row of rows) {
       const rowTs = parseIsoSec(row.timestamp) ?? pollFallbackTs;
       if (rowTs === null) {
-        untimedRows.push(row);
+        rawUntimedRows.push(row);
       } else {
         let bucket = byTs.get(rowTs);
         if (!bucket) {
@@ -1741,6 +1943,26 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
         bucket.push(row);
       }
     }
+
+    // Deduplicate untimed rows once per poll to avoid quadratic copying when a
+    // poll combines many distinct timed rows with repeated untimed rows.
+    let untimedRows: ArrivalRow[] = rawUntimedRows;
+    if (rawUntimedRows.length > 1) {
+      const seenUntimed = new Set<string>();
+      const deduped: ArrivalRow[] = [];
+      for (const row of rawUntimedRows) {
+        const sig = rowSignature(row);
+        if (!seenUntimed.has(sig)) {
+          seenUntimed.add(sig);
+          deduped.push(row);
+        }
+      }
+      untimedRows = deduped;
+    }
+
+    const isOutsideLocationAdmission = (t: number): boolean =>
+      (buf.committedTs !== null && t <= buf.committedTs) ||
+      (buf.maxSeenTs !== null && buf.maxSeenTs - t > reorderWindowSec);
 
     if (untimedRows.length > 0) {
       // Check consistency across ALL freshest rows in this poll (timed + untimed)
@@ -1758,9 +1980,10 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
           return;
         }
         const conflictTs = [...byTs.keys()].sort((a, b) => a - b);
+        const openConflictTs: number[] = [];
         for (const t of conflictTs) {
           if (pollFallbackTs === null) recordTimestamp(t);
-          if (buf.committedTs !== null && t <= buf.committedTs) {
+          if (isOutsideLocationAdmission(t)) {
             if (t !== buf.lastBackwardsTs) {
               rejections['backwards-timestamp'] += 1;
               buf.lastBackwardsTs = t;
@@ -1773,6 +1996,7 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
             }
             continue;
           }
+          openConflictTs.push(t);
           let group = buf.groups.get(t);
           if (!group) {
             group = {
@@ -1793,24 +2017,26 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
             buf.lastBackwardsTs = null;
           }
         }
+        if (openConflictTs.length > 0) {
+          recordLocationPollSpan(buf, openConflictTs[0], openConflictTs[openConflictTs.length - 1]);
+        }
         evictLocationBuffer(key, buf, state, false);
         return;
       }
       if (byTs.size === 0) return;
-      // Carry untimed route/platform constraints into every timed group in this
-      // poll without letting untimed rows establish an independent timestamp.
-      for (const tsRows of byTs.values()) {
-        for (const u of untimedRows) tsRows.push(u);
-      }
     }
 
     const sortedTs = [...byTs.keys()].sort((a, b) => a - b);
-    for (const t of sortedTs) {
-      const tsRows = byTs.get(t)!;
-      if (pollFallbackTs === null) recordTimestamp(t);
+    const openTs: number[] = [];
+    let advancedMaxSeen = false;
 
-      // Strictly monotonic finalized watermark: never roll prevTs/committedTs backwards.
-      if (buf.committedTs !== null && t <= buf.committedTs) {
+    for (const t of sortedTs) {
+      if (pollFallbackTs === null) recordTimestamp(t);
+      const tsRows = byTs.get(t)!;
+
+      // Enforce both the finalized watermark and the configured reorder window
+      // so unseen timestamps outside the window are never admitted.
+      if (isOutsideLocationAdmission(t)) {
         if (t !== buf.lastBackwardsTs) {
           rejections['backwards-timestamp'] += 1;
           buf.lastBackwardsTs = t;
@@ -1824,15 +2050,15 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
         continue;
       }
 
+      openTs.push(t);
+
       const existing = buf.groups.get(t);
       if (existing) {
-        // Merging into an already-open timestamp group (including identical repeats)
-        // is normal overlapping reconciliation, never a backwards reset anomaly.
-        for (const r of tsRows) addRowToLocationBucket(existing.bucket, r, resolver);
+        for (const r of tsRows) addRowToLocationBucket(existing.bucket, r, resolver, true);
+        for (const u of untimedRows) addRowToLocationBucket(existing.bucket, u, resolver, false);
         continue;
       }
 
-      const isBackwardsWithinWindow = buf.maxSeenTs !== null && t < buf.maxSeenTs;
       const group: PendingLocationGroup = {
         t,
         lineId,
@@ -1841,29 +2067,23 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
         poisoned: false,
         resetAfter: false,
       };
-      for (const r of tsRows) addRowToLocationBucket(group.bucket, r, resolver);
+      for (const r of tsRows) addRowToLocationBucket(group.bucket, r, resolver, true);
+      for (const u of untimedRows) addRowToLocationBucket(group.bucket, u, resolver, false);
       buf.groups.set(t, group);
       insertLocationTs(buf, t);
 
-      if (isBackwardsWithinWindow) {
-        // Keep the unseen earlier timestamp inside the active reorder window so
-        // overlapping evidence reconciles in ascending order, while flagging
-        // the out-of-order anomaly after the latest open group.
-        if (t !== buf.lastBackwardsTs) {
-          rejections['backwards-timestamp'] += 1;
-          buf.lastBackwardsTs = t;
-        }
-        const latest = latestLocationGroup(buf);
-        if (latest) {
-          latest.resetAfter = true;
-        } else {
-          resetLocationTransition(state);
-        }
-      } else {
+      if (buf.maxSeenTs === null || t > buf.maxSeenTs) {
         buf.maxSeenTs = t;
         buf.lastBackwardsTs = null;
-        evictLocationBuffer(key, buf, state, false);
+        advancedMaxSeen = true;
       }
+    }
+
+    if (openTs.length > 0) {
+      recordLocationPollSpan(buf, openTs[0], openTs[openTs.length - 1]);
+    }
+    if (advancedMaxSeen) {
+      evictLocationBuffer(key, buf, state, false);
     }
   };
 
@@ -1922,6 +2142,71 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     return { pollMinTs, pollMaxTs };
   };
 
+  const computeArrivalClusterBounds = (
+    cluster: ArrivalOnlyCluster,
+  ): { minTs: number; maxTs: number } => {
+    let minTs = cluster.minTs;
+    let maxTs = cluster.maxTs;
+    const consider = (ts: number | null): void => {
+      if (ts === null) return;
+      if (ts < minTs) minTs = ts;
+      if (ts > maxTs) maxTs = ts;
+    };
+    for (const bucket of cluster.stopBuckets.values()) {
+      if (bucket.allReadable) {
+        for (const item of bucket.items) consider(item.effectiveTs);
+      } else {
+        consider(bucket.minEffectiveTs);
+        consider(bucket.maxEffectiveTs);
+      }
+    }
+    for (const item of cluster.unresolvedRows) {
+      consider(item.effectiveTs);
+    }
+    return { minTs, maxTs };
+  };
+
+  /**
+   * Recompute a cluster's effective timestamp bounds after freshness state
+   * changes (e.g. an unreadable row reactivating a stale timestamp) and merge
+   * any newly overlapping neighbor clusters until fixed point.
+   */
+  const reconcileArrivalClusterBounds = (
+    buf: ArrivalOnlyPendingBuffer,
+    startIdx: number,
+  ): ArrivalOnlyCluster => {
+    let idx = startIdx;
+    while (true) {
+      const cluster = buf.clusters[idx];
+      const { minTs, maxTs } = computeArrivalClusterBounds(cluster);
+      cluster.minTs = Math.min(cluster.minTs, minTs);
+      cluster.maxTs = Math.max(cluster.maxTs, maxTs);
+
+      let firstOverlap = idx;
+      while (firstOverlap > buf.head && buf.clusters[firstOverlap - 1].maxTs >= cluster.minTs) {
+        firstOverlap -= 1;
+      }
+      let lastOverlap = idx;
+      while (
+        lastOverlap + 1 < buf.clusters.length &&
+        buf.clusters[lastOverlap + 1].minTs <= cluster.maxTs
+      ) {
+        lastOverlap += 1;
+      }
+
+      if (firstOverlap === idx && lastOverlap === idx) {
+        return cluster;
+      }
+
+      const target = buf.clusters[firstOverlap];
+      for (let i = firstOverlap + 1; i <= lastOverlap; i += 1) {
+        mergeArrivalClusters(target, buf.clusters[i]);
+      }
+      buf.clusters.splice(firstOverlap + 1, lastOverlap - firstOverlap);
+      idx = firstOverlap;
+    }
+  };
+
   const ingestArrivalOnlyVehicle = (
     key: string,
     lineId: string,
@@ -1949,7 +2234,7 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
       if (rejections['ambiguous-id'] > beforeAmbig) {
         const latest = latestArrivalCluster(buf);
         if (latest) {
-          latest.resetAfter = true;
+          latest.permanentResetAfter = true;
         } else {
           resetArrivalOnlyTransition(state);
         }
@@ -1962,23 +2247,26 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
       recordTimestamp(pollMaxTs);
     }
 
-    // Strictly monotonic finalized watermark: reject committed rows, but preserve
-    // any open rows from a poll that straddles the committed boundary.
-    if (buf.committedTs !== null && pollMinTs <= buf.committedTs) {
+    // Enforce both the finalized watermark and the configured reorder window:
+    // reject rows outside the admission boundary, while preserving any open
+    // rows from a poll that straddles that boundary.
+    const isRowOutsideAdmission = (ts: number | null): boolean =>
+      ts !== null &&
+      ((buf.committedTs !== null && ts <= buf.committedTs) ||
+        (buf.maxSeenTs !== null && buf.maxSeenTs - ts > reorderWindowSec));
+
+    if (isRowOutsideAdmission(pollMinTs)) {
       if (pollMaxTs !== buf.lastBackwardsTs) {
         rejections['backwards-timestamp'] += 1;
         buf.lastBackwardsTs = pollMaxTs;
       }
       const latest = latestArrivalCluster(buf);
       if (latest) {
-        latest.resetAfter = true;
+        latest.permanentResetAfter = true;
       } else {
         resetArrivalOnlyTransition(state);
       }
-      const committedWatermark = buf.committedTs;
-      const openRows = timedRows.filter(
-        (item) => item.effectiveTs === null || item.effectiveTs > committedWatermark,
-      );
+      const openRows = timedRows.filter((item) => !isRowOutsideAdmission(item.effectiveTs));
       const openBounds = computeArrivalPollBounds(openRows, topo);
       if (openBounds.pollMinTs === null || openBounds.pollMaxTs === null) {
         return;
@@ -1991,9 +2279,9 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     // Fast path for in-order strictly newer polls (O(1)).
     const last = latestArrivalCluster(buf);
     if (last === null || pollMinTs > last.maxTs) {
-      buf.maxSeenTs = pollMaxTs;
-      buf.lastBackwardsTs = null;
+      const id = nextSpanId++;
       const cluster: ArrivalOnlyCluster = {
+        id,
         minTs: pollMinTs,
         maxTs: pollMaxTs,
         lineId,
@@ -2002,11 +2290,18 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
         unresolvedRows: [],
         unresolvedSeen: new Set(),
         overflowed: false,
-        resetAfter: false,
+        permanentResetAfter: false,
+        memberIds: new Set([id]),
+        pendingBackwardsIds: new Set(),
       };
       addRowsToArrivalCluster(cluster, timedRows, topo);
       buf.clusters.push(cluster);
-      evictArrivalOnlyBuffer(key, buf, state, false);
+      const finalCluster = reconcileArrivalClusterBounds(buf, buf.clusters.length - 1);
+      if (buf.maxSeenTs === null || finalCluster.maxTs > buf.maxSeenTs) {
+        buf.maxSeenTs = finalCluster.maxTs;
+        buf.lastBackwardsTs = null;
+        evictArrivalOnlyBuffer(key, buf, state, false);
+      }
       return;
     }
 
@@ -2020,8 +2315,8 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     }
 
     if (lo < buf.clusters.length && buf.clusters[lo].minTs <= pollMaxTs) {
-      // Overlap with one or more open clusters: merge them cleanly without
-      // scheduling a backwards reset on harmless repeated/overlapping evidence.
+      // Overlap with one or more open clusters: merge them cleanly and clear
+      // any provisional backwards anomalies resolved by the merge.
       let lastOverlap = lo;
       while (
         lastOverlap + 1 < buf.clusters.length &&
@@ -2039,19 +2334,22 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
         buf.clusters.splice(lo + 1, lastOverlap - lo);
       }
       addRowsToArrivalCluster(merged, timedRows, topo);
+      const finalCluster = reconcileArrivalClusterBounds(buf, lo);
 
-      if (buf.maxSeenTs === null || merged.maxTs > buf.maxSeenTs) {
-        buf.maxSeenTs = merged.maxTs;
+      if (buf.maxSeenTs === null || finalCluster.maxTs > buf.maxSeenTs) {
+        buf.maxSeenTs = finalCluster.maxTs;
         buf.lastBackwardsTs = null;
         evictArrivalOnlyBuffer(key, buf, state, false);
       }
       return;
     }
 
-    // Disjoint earlier cluster inside the active reorder window: insert it in
-    // sorted order so a later bridging poll can connect it, while flagging the
-    // backwards anomaly after the latest open cluster.
+    // Disjoint earlier cluster inside the active reorder window: insert in
+    // sorted order so a later bridging poll can connect it, while provisionally
+    // flagging the backwards anomaly on the latest open cluster.
+    const id = nextSpanId++;
     const cluster: ArrivalOnlyCluster = {
+      id,
       minTs: pollMinTs,
       maxTs: pollMaxTs,
       lineId,
@@ -2060,20 +2358,22 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
       unresolvedRows: [],
       unresolvedSeen: new Set(),
       overflowed: false,
-      resetAfter: false,
+      permanentResetAfter: false,
+      memberIds: new Set([id]),
+      pendingBackwardsIds: new Set(),
     };
     addRowsToArrivalCluster(cluster, timedRows, topo);
     buf.clusters.splice(lo, 0, cluster);
+    const finalCluster = reconcileArrivalClusterBounds(buf, lo);
 
-    if (pollMaxTs !== buf.lastBackwardsTs) {
-      rejections['backwards-timestamp'] += 1;
-      buf.lastBackwardsTs = pollMaxTs;
-    }
     const latest = latestArrivalCluster(buf);
-    if (latest) {
-      latest.resetAfter = true;
-    } else {
-      resetArrivalOnlyTransition(state);
+    if (latest && latest !== finalCluster && !latest.memberIds.has(id)) {
+      latest.pendingBackwardsIds.add(id);
+    }
+    if (buf.maxSeenTs === null || finalCluster.maxTs > buf.maxSeenTs) {
+      buf.maxSeenTs = finalCluster.maxTs;
+      buf.lastBackwardsTs = null;
+      evictArrivalOnlyBuffer(key, buf, state, false);
     }
   };
 

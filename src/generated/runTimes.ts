@@ -6,7 +6,7 @@ import type { RunTimeTable } from '../meta/runTimesSchema';
 /** Bundled learned per-hop run-time table. */
 export const RUN_TIMES_DATA: RunTimeTable = {
   "format": 1,
-  "generatedAt": "2026-12-25T10:26:08.611Z",
+  "generatedAt": "2026-12-25T11:13:02.588Z",
   "window": {
     "from": "2026-11-23T14:29:21.006Z",
     "to": "2026-11-30T14:27:33.825Z",

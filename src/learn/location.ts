@@ -131,26 +131,26 @@ const lineMode = (lineId: string): RailMode | null => {
 const TRACK_CODE_PAREN_RE = /^\s*[a-z]?\d+[a-z]?(?:\s*[-/]\s*[a-z]?\d+[a-z]?)*\s*$/i;
 
 const LINE_QUALIFIER_PATTERNS: ReadonlyArray<{ re: RegExp; lines: readonly string[] }> = [
-  { re: /\bbakerloo\b/i, lines: ['bakerloo'] },
-  { re: /\bcentral\b/i, lines: ['central'] },
-  { re: /\bcircle\b/i, lines: ['circle'] },
-  { re: /\b(?:district|dist)\b/i, lines: ['district'] },
-  { re: /\b(?:hammersmith|h\s*&\s*c|h\s+and\s+c|hc)\b/i, lines: ['hammersmith-city'] },
-  { re: /\bjubilee\b/i, lines: ['jubilee'] },
-  { re: /\b(?:metropolitan|met)\b/i, lines: ['metropolitan'] },
-  { re: /\bnorthern\b/i, lines: ['northern'] },
-  { re: /\b(?:piccadilly|picc)\b/i, lines: ['piccadilly'] },
-  { re: /\bvictoria\b/i, lines: ['victoria'] },
-  { re: /\b(?:waterloo\s*(?:&|and)\s*city|w\s*&\s*c|w\s+and\s+c)\b/i, lines: ['waterloo-city'] },
+  { re: /\bbakerloo(?:\s*line)?\b/i, lines: ['bakerloo'] },
+  { re: /\bcentral(?:\s*line)?\b/i, lines: ['central'] },
+  { re: /\bcircle(?:\s*line)?\b/i, lines: ['circle'] },
+  { re: /\b(?:district|dist)(?:\s*line)?\b/i, lines: ['district'] },
+  { re: /\b(?:hammersmith|h\s*&\s*c|h\s+and\s+c|hc)(?:\s*line)?\b/i, lines: ['hammersmith-city'] },
+  { re: /\bjubilee(?:\s*line)?\b/i, lines: ['jubilee'] },
+  { re: /\b(?:metropolitan|met)(?:\s*line)?\b/i, lines: ['metropolitan'] },
+  { re: /\bnorthern(?:\s*line)?\b/i, lines: ['northern'] },
+  { re: /\b(?:piccadilly|picc)(?:\s*line)?\b/i, lines: ['piccadilly'] },
+  { re: /\bvictoria(?:\s*line)?\b/i, lines: ['victoria'] },
+  { re: /\b(?:waterloo\s*(?:&|and)\s*city|w\s*&\s*c|w\s+and\s+c)(?:\s*line)?\b/i, lines: ['waterloo-city'] },
   { re: /\bdlr\b/i, lines: ['dlr'] },
-  { re: /\belizabeth\b/i, lines: ['elizabeth'] },
+  { re: /\belizabeth(?:\s*line)?\b/i, lines: ['elizabeth'] },
   { re: /\boverground\b/i, lines: [...OVERGROUND_LINES] },
-  { re: /\bliberty\b/i, lines: ['liberty'] },
-  { re: /\blioness\b/i, lines: ['lioness'] },
-  { re: /\bmildmay\b/i, lines: ['mildmay'] },
-  { re: /\bsuffragette\b/i, lines: ['suffragette'] },
-  { re: /\bweaver\b/i, lines: ['weaver'] },
-  { re: /\bwindrush\b/i, lines: ['windrush'] },
+  { re: /\bliberty(?:\s*line)?\b/i, lines: ['liberty'] },
+  { re: /\blioness(?:\s*line)?\b/i, lines: ['lioness'] },
+  { re: /\bmildmay(?:\s*line)?\b/i, lines: ['mildmay'] },
+  { re: /\bsuffragette(?:\s*line)?\b/i, lines: ['suffragette'] },
+  { re: /\bweaver(?:\s*line)?\b/i, lines: ['weaver'] },
+  { re: /\bwindrush(?:\s*line)?\b/i, lines: ['windrush'] },
 ];
 
 const MODE_QUALIFIER_PATTERNS: ReadonlyArray<{ re: RegExp; mode: RailMode }> = [
@@ -266,22 +266,46 @@ const parseStationQuery = (stationText: string): ParsedStationQuery => {
     }
   }
 
-  const stripTrailingDashQualifiers = (input: string): string => {
+  const stripTrailingTrackCodeParens = (input: string): string => {
     let text = input.trim();
     while (true) {
-      const dashMatch = /^(.*?)\s+[-–—]\s+([^()]+)$/.exec(text);
-      if (!dashMatch) break;
-      const tail = dashMatch[2].trim();
-      const tailGroups = extractQualifierLineGroups(tail);
-      const tailModes = extractModes(tail);
-      if (tailGroups.length > 0) {
-        lineQualifierGroups.push(...tailGroups);
-        text = dashMatch[1].trim();
-      } else if (tailModes.size > 0) {
-        text = dashMatch[1].trim();
-      } else if (/\bline\b/i.test(tail)) {
-        hasUnknownLineQualifier = true;
-        text = dashMatch[1].trim();
+      const m = /^(.*?)\s*\(([^)]+)\)\s*$/.exec(text);
+      if (!m || !TRACK_CODE_PAREN_RE.test(m[2])) break;
+      text = m[1].trim();
+    }
+    return text;
+  };
+
+  const inspectQualifierFragment = (fragment: string): boolean => {
+    const cleaned = fragment.replace(/\([^)]*\)/g, ' ').trim();
+    if (!cleaned) return false;
+    const groups = extractQualifierLineGroups(cleaned);
+    if (groups.length > 0) {
+      lineQualifierGroups.push(...groups);
+      return true;
+    }
+    if (extractModes(cleaned).size > 0) {
+      return true;
+    }
+    if (/(?:\b|[a-z])line\b/i.test(cleaned)) {
+      hasUnknownLineQualifier = true;
+      return true;
+    }
+    return false;
+  };
+
+  const stripTrailingSeparatorQualifiers = (input: string): string => {
+    let text = stripTrailingTrackCodeParens(input);
+    while (true) {
+      // Match trailing qualifiers separated by hyphen/en-dash/em-dash (with or
+      // without surrounding spaces), slash, or comma.
+      const sepMatch = /^(.*?)(?:\s*[-–—/]\s*|\s*,\s+)([^()]+)$/.exec(text);
+      if (!sepMatch) break;
+      const head = sepMatch[1].trim();
+      const tail = sepMatch[2].trim();
+      if (!head || !tail) break;
+      if (inspectQualifierFragment(tail)) {
+        text = stripTrailingTrackCodeParens(head);
       } else {
         break;
       }
@@ -289,18 +313,34 @@ const parseStationQuery = (stationText: string): ParsedStationQuery => {
     return text;
   };
 
-  // 2. Inspect dashed/hyphenated trailing qualifiers BEFORE stripping heading or
-  //    platform suffixes (catches "Platform 2 - Bakerloo", "P2 - District Line",
-  //    "heading towards Edgware Road - Bakerloo").
-  let workingText = stripTrailingDashQualifiers(stationText);
+  // 2. Inspect separator-delimited trailing qualifiers BEFORE stripping heading
+  //    or platform suffixes (catches "- Bakerloo", "-Bakerloo", "–Bakerloo",
+  //    "- Bakerloo (20B-20A)", "/ District Line", ", Bakerloo Line").
+  let workingText = stripTrailingSeparatorQualifiers(stationText);
 
-  // 3. Strip destination text ("heading towards ...") separately from station
-  //    qualifiers so destination names like "Hammersmith" are not misread as line
-  //    qualifiers while any trailing dashed/parenthetical qualifier was already captured.
-  workingText = workingText.replace(/,?\s*\bheading\s+towards\b.*$/i, '').trim();
+  // 3. Inspect and strip destination text ("heading towards ...") separately from
+  //    station qualifiers so destination names like "Hammersmith" are not misread
+  //    as line qualifiers while any explicit line/platform qualifier inside the
+  //    heading tail (e.g. "heading towards Platform 2 BakerlooLine") is still caught.
+  const headingMatch = /,?\s*\bheading\s+towards\b(.*)$/i.exec(workingText);
+  if (headingMatch) {
+    const headingTail = stripTrailingSeparatorQualifiers(headingMatch[1]);
+    const headingPlat = /(?:\bplat?form(?:\s*\d+)?|\b(?:p\d+)\b)(.*)$/i.exec(headingTail);
+    if (headingPlat) {
+      inspectQualifierFragment(headingPlat[1]);
+    }
+    // Check for explicit "... Line" / "...Line" qualifiers left inside the heading tail
+    // (preserving bare destination station names like "heading towards Hammersmith").
+    const withoutParens = headingTail.replace(/\([^)]*\)/g, ' ');
+    if (/(?:\b|[a-z])line\b/i.test(withoutParens)) {
+      inspectQualifierFragment(withoutParens);
+    }
+    workingText = workingText.slice(0, headingMatch.index).trim();
+  }
 
   // 4. Inspect any unparenthesized line qualifier inside a platform suffix
-  //    (e.g. "Platform 2 Bakerloo Line", "Plaform 2 District") BEFORE stripping it.
+  //    (e.g. "Platform 2 Bakerloo Line", "Platform 2 BakerlooLine", "Plaform 2 District")
+  //    BEFORE stripping it.
   const platMatch = /(?:\bplat?form(?:\s*\d+)?|\s+\bp\d+\b)(.*)$/i.exec(workingText);
   if (platMatch) {
     const platTail = platMatch[1].replace(/\([^)]*\)/g, ' ').trim();
@@ -308,7 +348,7 @@ const parseStationQuery = (stationText: string): ParsedStationQuery => {
       const platGroups = extractQualifierLineGroups(platTail);
       if (platGroups.length > 0) {
         lineQualifierGroups.push(...platGroups);
-      } else if (/\bline\b/i.test(platTail)) {
+      } else if (/(?:\b|[a-z])line\b/i.test(platTail)) {
         hasUnknownLineQualifier = true;
       }
     }
@@ -317,7 +357,7 @@ const parseStationQuery = (stationText: string): ParsedStationQuery => {
 
   // 5. Also capture dashed qualifiers that sat immediately before a stripped
   //    platform/heading suffix (e.g. "Paddington - District Line Platform 2").
-  let coreText = stripTrailingDashQualifiers(workingText);
+  let coreText = stripTrailingSeparatorQualifiers(workingText);
 
   // 3. Strip recognised benign suffixes from coreText:
   //    - track/point code parentheticals "(20B-20A)"
@@ -478,10 +518,18 @@ export const createStationNameResolver = (topology: LineTopology): StationNameRe
       const coreAliased = LOCATION_NAME_ALIASES.get(query.coreNorm) ?? query.coreNorm;
 
       // 1. Exact match on full raw/aliased form (e.g. "Paddington (Suburban)",
-      //    "Edgware Road (Circle Line)", "St. John Wood").
+      //    "Edgware Road (Circle Line)", "St. John Wood"). When explicit line
+      //    qualifiers are present and the unqualified raw match is incompatible
+      //    (e.g. "Paddington Platform 2 (H&C)" on Circle matching PAC instead of PAH),
+      //    fall through to step 2's multi-candidate resolution.
       if (rawAliased.length >= 3 && exact.has(rawAliased)) {
         const hit = exact.get(rawAliased) ?? null;
-        return hit !== null && isCompatibleWithStation(query, hit) ? hit : null;
+        if (hit !== null && isCompatibleWithStation(query, hit)) {
+          return hit;
+        }
+        if (query.lineQualifierGroups.length === 0) {
+          return null;
+        }
       }
 
       // 2. Match on core form after stripping benign suffixes (e.g.
