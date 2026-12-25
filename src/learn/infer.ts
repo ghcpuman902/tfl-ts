@@ -36,8 +36,23 @@ const DEFAULT_MAX_RUN_SEC = 900;
 const DEFAULT_MIN_DWELL_SEC = 0;
 const DEFAULT_MAX_DWELL_SEC = 600;
 
+type ResolvedLocationObs =
+  | { state: 'at'; stationId: string }
+  | { state: 'away'; phase: 'departed'; stationId: string }
+  | { state: 'away'; phase: 'approaching'; stationId: string }
+  | { state: 'away'; phase: 'between'; pairs: ReadonlyArray<readonly [string, string]> };
+
+type AwayObservation = Extract<ResolvedLocationObs, { state: 'away' }> & { t: number };
+
+interface LocationPrevObs {
+  direction: string | null;
+  destinationId: string | null;
+  loc: ResolvedLocationObs;
+}
+
 interface LocationVehicleState {
   prevTs: number | null;
+  prevObs: LocationPrevObs | null;
   direction: string | null;
   destinationId: string | null;
   lastAt: { stationId: string; t: number } | null;
@@ -49,11 +64,14 @@ interface LocationVehicleState {
     dwellSec?: number;
     targetStationId?: string;
   } | null;
-  lastAway: number | null;
+  lastAway: AwayObservation | null;
 }
 
 interface ArrivalOnlyVehicleState {
   prevTs: number | null;
+  prevObsValid: boolean;
+  prevDirection: string | null;
+  prevDestinationId: string | null;
   direction: string | null;
   destinationId: string | null;
   prevStops: Map<string, number>;
@@ -82,6 +100,7 @@ const isInvalidVehicleId = (vehicleId: string): boolean =>
 const normField = (value: string | null | undefined): string => (value ?? '').trim();
 
 const resetLocationTransition = (state: LocationVehicleState): void => {
+  state.prevObs = null;
   state.lastAt = null;
   state.arrivedAt = null;
   state.dep = null;
@@ -89,8 +108,119 @@ const resetLocationTransition = (state: LocationVehicleState): void => {
 };
 
 const resetArrivalOnlyTransition = (state: ArrivalOnlyVehicleState): void => {
+  state.prevObsValid = false;
+  state.prevDirection = null;
+  state.prevDestinationId = null;
   state.prevStops = new Map();
   state.lastArrival = null;
+};
+
+const sameResolvedLocation = (a: ResolvedLocationObs, b: ResolvedLocationObs): boolean => {
+  if (a.state !== b.state) return false;
+  if (a.state === 'at' && b.state === 'at') {
+    return a.stationId === b.stationId;
+  }
+  if (a.state === 'away' && b.state === 'away') {
+    if (a.phase !== b.phase) return false;
+    if (a.phase === 'between' && b.phase === 'between') {
+      if (a.pairs.length !== b.pairs.length) return false;
+      return a.pairs.every(
+        ([a0, a1], idx) => b.pairs[idx][0] === a0 && b.pairs[idx][1] === a1,
+      );
+    }
+    if (a.phase !== 'between' && b.phase !== 'between') {
+      return a.stationId === b.stationId;
+    }
+  }
+  return false;
+};
+
+const canAwaySupportArrivalAt = (
+  away: AwayObservation,
+  stationId: string,
+  topo: LineTopology,
+): boolean => {
+  if (away.phase === 'approaching') {
+    return away.stationId === stationId;
+  }
+  if (away.phase === 'departed') {
+    return away.stationId !== stationId && topo.adjacency.has(hopKey(away.stationId, stationId));
+  }
+  return away.pairs.some(
+    ([a, b]) =>
+      a !== b &&
+      ((a === stationId && topo.adjacency.has(hopKey(b, a))) ||
+        (b === stationId && topo.adjacency.has(hopKey(a, b)))),
+  );
+};
+
+const resolveLocationObs = (
+  locationText: string | null,
+  hasAtPlatformRow: boolean,
+  atPlatformNaptanId: string | null,
+  resolver: StationNameResolver,
+): { ok: true; obs: ResolvedLocationObs } | { ok: false; reason: RejectionReason } => {
+  const parsed =
+    locationText === null && atPlatformNaptanId !== null
+      ? ({ state: 'at', stationText: '' } as const)
+      : parseCurrentLocation(locationText);
+  if (!parsed) {
+    return { ok: false, reason: 'unparseable-location' };
+  }
+
+  if (parsed.state === 'at') {
+    const stationId =
+      locationText === null && atPlatformNaptanId !== null
+        ? atPlatformNaptanId
+        : resolver.resolve(parsed.stationText);
+    if (!stationId) {
+      return { ok: false, reason: 'unresolved-station' };
+    }
+    if (atPlatformNaptanId !== null && atPlatformNaptanId !== stationId) {
+      return { ok: false, reason: 'ambiguous-id' };
+    }
+    return { ok: true, obs: { state: 'at', stationId } };
+  }
+
+  if (hasAtPlatformRow) {
+    return { ok: false, reason: 'ambiguous-id' };
+  }
+
+  if (parsed.phase === 'departed') {
+    const depStationId = resolver.resolve(parsed.stationText);
+    if (depStationId === null) {
+      return { ok: false, reason: 'unresolved-station' };
+    }
+    return { ok: true, obs: { state: 'away', phase: 'departed', stationId: depStationId } };
+  }
+
+  if (parsed.phase === 'approaching') {
+    const approachStationId = resolver.resolve(parsed.stationText);
+    if (approachStationId === null) {
+      return { ok: false, reason: 'unresolved-station' };
+    }
+    return { ok: true, obs: { state: 'away', phase: 'approaching', stationId: approachStationId } };
+  }
+
+  // Station names may themselves contain "and" ("Elephant and Castle"), so
+  // try every " and " split and keep those whose two sides both resolve.
+  const text = parsed.stationText;
+  const pairMap = new Map<string, readonly [string, string]>();
+  for (const match of text.matchAll(/\s+and\s+/gi)) {
+    const left = resolver.resolve(text.slice(0, match.index));
+    const right = resolver.resolve(text.slice(match.index + match[0].length));
+    if (left !== null && right !== null) {
+      const pair: readonly [string, string] = left <= right ? [left, right] : [right, left];
+      pairMap.set(`${pair[0]}\0${pair[1]}`, pair);
+    }
+  }
+  if (pairMap.size === 0) {
+    return { ok: false, reason: 'unresolved-station' };
+  }
+  const pairs = [...pairMap.entries()]
+    .sort(([kA], [kB]) => (kA < kB ? -1 : kA > kB ? 1 : 0))
+    .map(([, pair]) => pair);
+  return { ok: true, obs: { state: 'away', phase: 'between', pairs } };
 };
 
 /**
@@ -184,6 +314,7 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     if (!state) {
       state = {
         prevTs: null,
+        prevObs: null,
         direction: null,
         destinationId: null,
         lastAt: null,
@@ -289,6 +420,57 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
         return;
       }
       if (t === state.prevTs) {
+        if (state.prevObs === null) {
+          return;
+        }
+        const resolvedSameTs = resolveLocationObs(
+          locationText,
+          hasAtPlatformRow,
+          atPlatformNaptanId,
+          resolver,
+        );
+        if (!resolvedSameTs.ok) {
+          rejections[resolvedSameTs.reason] += 1;
+          resetLocationTransition(state);
+          return;
+        }
+        const dirConflict =
+          direction !== null &&
+          state.prevObs.direction !== null &&
+          direction !== state.prevObs.direction;
+        const destConflict =
+          destinationId !== null &&
+          state.prevObs.destinationId !== null &&
+          destinationId !== state.prevObs.destinationId;
+        if (
+          dirConflict ||
+          destConflict ||
+          !sameResolvedLocation(state.prevObs.loc, resolvedSameTs.obs)
+        ) {
+          rejections['ambiguous-id'] += 1;
+          resetLocationTransition(state);
+          return;
+        }
+        const sameTsDirChanged =
+          direction !== null && state.direction !== null && direction !== state.direction;
+        const sameTsDestChanged =
+          destinationId !== null &&
+          state.destinationId !== null &&
+          destinationId !== state.destinationId;
+        if (sameTsDirChanged || sameTsDestChanged) {
+          if (state.lastAt !== null || state.dep !== null) {
+            rejections['route-change'] += 1;
+          }
+          resetLocationTransition(state);
+        }
+        if (direction !== null) {
+          state.direction = direction;
+          if (state.prevObs !== null) state.prevObs.direction = direction;
+        }
+        if (destinationId !== null) {
+          state.destinationId = destinationId;
+          if (state.prevObs !== null) state.prevObs.destinationId = destinationId;
+        }
         return;
       }
       if (t - state.prevTs > maxGapSec) {
@@ -314,31 +496,22 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     if (direction !== null) state.direction = direction;
     if (destinationId !== null) state.destinationId = destinationId;
 
-    const parsed =
-      locationText === null && atPlatformNaptanId !== null
-        ? ({ state: 'at', stationText: '' } as const)
-        : parseCurrentLocation(locationText);
-    if (!parsed) {
-      rejections['unparseable-location'] += 1;
+    const resolved = resolveLocationObs(
+      locationText,
+      hasAtPlatformRow,
+      atPlatformNaptanId,
+      resolver,
+    );
+    if (!resolved.ok) {
+      rejections[resolved.reason] += 1;
       resetLocationTransition(state);
       return;
     }
 
-    if (parsed.state === 'at') {
-      const stationId =
-        locationText === null && atPlatformNaptanId !== null
-          ? atPlatformNaptanId
-          : resolver.resolve(parsed.stationText);
-      if (!stationId) {
-        rejections['unresolved-station'] += 1;
-        resetLocationTransition(state);
-        return;
-      }
-      if (atPlatformNaptanId !== null && atPlatformNaptanId !== stationId) {
-        rejections['ambiguous-id'] += 1;
-        resetLocationTransition(state);
-        return;
-      }
+    const obs = resolved.obs;
+
+    if (obs.state === 'at') {
+      const stationId = obs.stationId;
 
       if (state.dep !== null && state.dep.stationId === stationId) {
         // Vehicle returned to its departure station; discard the obsolete departure
@@ -347,6 +520,7 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
         state.arrivedAt = null;
         state.lastAt = { stationId, t };
         state.lastAway = null;
+        state.prevObs = { direction, destinationId, loc: obs };
         return;
       }
 
@@ -356,8 +530,8 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
           resetLocationTransition(state);
           return;
         }
-        const arrTime = (state.lastAway + t) / 2;
-        const arrBracket = t - state.lastAway;
+        const arrTime = (state.lastAway.t + t) / 2;
+        const arrBracket = t - state.lastAway.t;
         const runSec = arrTime - state.dep.depTime;
         const bracketWidthSec = state.dep.depBracket + arrBracket;
 
@@ -386,22 +560,17 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
 
       if (state.lastAt === null || state.lastAt.stationId !== stationId) {
         state.arrivedAt =
-          state.lastAway !== null
-            ? { stationId, arrTime: (state.lastAway + t) / 2 }
+          state.lastAway !== null && canAwaySupportArrivalAt(state.lastAway, stationId, topo)
+            ? { stationId, arrTime: (state.lastAway.t + t) / 2 }
             : null;
       }
       state.lastAt = { stationId, t };
       state.lastAway = null;
+      state.prevObs = { direction, destinationId, loc: obs };
       return;
     }
 
-    // parsed.state === 'away'
-    if (hasAtPlatformRow) {
-      rejections['ambiguous-id'] += 1;
-      resetLocationTransition(state);
-      return;
-    }
-
+    // obs.state === 'away'
     const originId = state.dep?.stationId ?? state.lastAt?.stationId ?? null;
     const isAdjacentToOrigin = (stationId: string): boolean =>
       originId !== null &&
@@ -414,54 +583,29 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
 
     let indicatedTarget: string | undefined;
 
-    if (parsed.phase === 'departed') {
-      if (originId !== null) {
-        const depStationId = resolver.resolve(parsed.stationText);
-        if (depStationId === null) {
-          rejectAway('unresolved-station');
-          return;
-        }
-        if (depStationId !== originId) {
-          rejectAway('ambiguous-id');
-          return;
-        }
-      }
-    } else if (parsed.phase === 'approaching') {
-      // "Approaching S" means the vehicle is heading into S, so S must be a
-      // resolved neighbour of the active origin (either travel direction).
-      const approachStationId = resolver.resolve(parsed.stationText);
-      if (approachStationId === null) {
-        rejectAway('unresolved-station');
+    if (obs.phase === 'departed') {
+      if (originId !== null && obs.stationId !== originId) {
+        rejectAway('ambiguous-id');
         return;
       }
+    } else if (obs.phase === 'approaching') {
+      // "Approaching S" means the vehicle is heading into S, so S must be a
+      // resolved neighbour of the active origin (either travel direction).
       if (originId !== null) {
-        if (approachStationId === originId) {
+        if (obs.stationId === originId) {
           rejectAway('ambiguous-id');
           return;
         }
-        if (!isAdjacentToOrigin(approachStationId)) {
+        if (!isAdjacentToOrigin(obs.stationId)) {
           rejectAway('non-adjacent-hop');
           return;
         }
-        indicatedTarget = approachStationId;
+        indicatedTarget = obs.stationId;
       }
-    } else if (parsed.phase === 'between') {
-      // Station names may themselves contain "and" ("Elephant and Castle"), so
-      // try every " and " split and keep those whose two sides both resolve.
-      const text = parsed.stationText;
-      const candidates: Array<readonly [string, string]> = [];
-      for (const match of text.matchAll(/\s+and\s+/gi)) {
-        const left = resolver.resolve(text.slice(0, match.index));
-        const right = resolver.resolve(text.slice(match.index + match[0].length));
-        if (left !== null && right !== null) candidates.push([left, right]);
-      }
+    } else if (obs.phase === 'between') {
       const pair =
-        candidates.find(([a, b]) => originId !== null && (a === originId || b === originId)) ??
-        candidates[0];
-      if (pair === undefined) {
-        rejectAway('unresolved-station');
-        return;
-      }
+        obs.pairs.find(([a, b]) => originId !== null && (a === originId || b === originId)) ??
+        obs.pairs[0];
       if (originId !== null) {
         const [a, b] = pair;
         if (a !== originId && b !== originId) {
@@ -515,7 +659,8 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     ) {
       state.dep.targetStationId = indicatedTarget;
     }
-    state.lastAway = t;
+    state.lastAway = { ...obs, t };
+    state.prevObs = { direction, destinationId, loc: obs };
   };
 
   const processArrivalOnlyVehicle = (
@@ -532,6 +677,9 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     if (!state) {
       state = {
         prevTs: null,
+        prevObsValid: false,
+        prevDirection: null,
+        prevDestinationId: null,
         direction: null,
         destinationId: null,
         prevStops: new Map(),
@@ -540,41 +688,10 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
       arrStates.set(key, state);
     }
 
-    let direction: string | null = null;
-    let destinationId: string | null = null;
-    let sourceTs: number | null = null;
     const seenStops = new Set<string>();
     const rowsByStop = new Map<string, ArrivalRow[]>();
-    const currentStops = new Map<string, number>();
 
     for (const row of rows) {
-      const dir = normField(row.direction);
-      if (dir) {
-        if (direction === null) {
-          direction = dir;
-        } else if (dir !== direction) {
-          rejections['ambiguous-id'] += 1;
-          resetArrivalOnlyTransition(state);
-          return;
-        }
-      }
-
-      const dest = normField(row.destinationNaptanId);
-      if (dest) {
-        if (destinationId === null) {
-          destinationId = dest;
-        } else if (dest !== destinationId) {
-          rejections['ambiguous-id'] += 1;
-          resetArrivalOnlyTransition(state);
-          return;
-        }
-      }
-
-      const rowTs = parseIsoSec(row.timestamp);
-      if (rowTs !== null && (sourceTs === null || rowTs > sourceTs)) {
-        sourceTs = rowTs;
-      }
-
       const stopId = normField(row.naptanId);
       if (!stopId || !topo.stations.has(stopId)) {
         rejections['unresolved-station'] += 1;
@@ -590,10 +707,42 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
       stopRows.push(row);
     }
 
+    let direction: string | null = null;
+    let destinationId: string | null = null;
+    let sourceTs: number | null = null;
+    const currentStops = new Map<string, number>();
+
     for (const [stopId, stopRows] of rowsByStop.entries()) {
       const freshStopRows = freshestRows(stopRows);
       let resolvedExp: number | null | undefined = undefined;
       for (const row of freshStopRows) {
+        const dir = normField(row.direction);
+        if (dir) {
+          if (direction === null) {
+            direction = dir;
+          } else if (dir !== direction) {
+            rejections['ambiguous-id'] += 1;
+            resetArrivalOnlyTransition(state);
+            return;
+          }
+        }
+
+        const dest = normField(row.destinationNaptanId);
+        if (dest) {
+          if (destinationId === null) {
+            destinationId = dest;
+          } else if (dest !== destinationId) {
+            rejections['ambiguous-id'] += 1;
+            resetArrivalOnlyTransition(state);
+            return;
+          }
+        }
+
+        const rowTs = parseIsoSec(row.timestamp);
+        if (rowTs !== null && (sourceTs === null || rowTs > sourceTs)) {
+          sourceTs = rowTs;
+        }
+
         const expSec = parseIsoSec(row.expectedArrival);
         if (resolvedExp === undefined) {
           resolvedExp = expSec;
@@ -623,6 +772,48 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
         return;
       }
       if (t === prevTs) {
+        if (!state.prevObsValid) {
+          return;
+        }
+        const dirConflict =
+          direction !== null && state.prevDirection !== null && direction !== state.prevDirection;
+        const destConflict =
+          destinationId !== null &&
+          state.prevDestinationId !== null &&
+          destinationId !== state.prevDestinationId;
+        let etaConflict = false;
+        for (const [stopId, expSec] of currentStops.entries()) {
+          const prevExp = state.prevStops.get(stopId);
+          if (prevExp !== undefined && prevExp !== expSec) {
+            etaConflict = true;
+            break;
+          }
+        }
+        if (dirConflict || destConflict || etaConflict) {
+          rejections['ambiguous-id'] += 1;
+          resetArrivalOnlyTransition(state);
+          return;
+        }
+        const sameTsDirChanged =
+          direction !== null && state.direction !== null && direction !== state.direction;
+        const sameTsDestChanged =
+          destinationId !== null &&
+          state.destinationId !== null &&
+          destinationId !== state.destinationId;
+        if (sameTsDirChanged || sameTsDestChanged) {
+          if (state.prevStops.size > 0 || state.lastArrival !== null) {
+            rejections['route-change'] += 1;
+          }
+          resetArrivalOnlyTransition(state);
+        }
+        if (direction !== null) {
+          state.direction = direction;
+          if (state.prevObsValid) state.prevDirection = direction;
+        }
+        if (destinationId !== null) {
+          state.destinationId = destinationId;
+          if (state.prevObsValid) state.prevDestinationId = destinationId;
+        }
         return;
       }
       if (t - prevTs > maxGapSec) {
@@ -659,37 +850,53 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
       }
       disappeared.sort((a, b) => a.arrivalSec - b.arrivalSec);
 
-      const pollBracket = t - prevTs;
-      for (const item of disappeared) {
-        if (state.lastArrival !== null && state.lastArrival.stationId !== item.stopId) {
-          if (!topo.adjacency.has(hopKey(state.lastArrival.stationId, item.stopId))) {
-            rejections['non-adjacent-hop'] += 1;
-          } else {
-            const runSec = item.arrivalSec - state.lastArrival.arrivalSec;
-            const bracketWidthSec = state.lastArrival.bracketSec + pollBracket;
-            if (runSec >= minRunSec && runSec <= maxRunSec) {
-              events.push({
-                lineId,
-                vehicleId,
-                from: state.lastArrival.stationId,
-                to: item.stopId,
-                runSec,
-                kind: 'arrival-to-arrival',
-                bracketWidthSec,
-                observedAt: new Date(item.arrivalSec * 1000).toISOString(),
-              });
+      let hasSimultaneousDisappearance = false;
+      for (let i = 1; i < disappeared.length; i += 1) {
+        if (disappeared[i].arrivalSec === disappeared[i - 1].arrivalSec) {
+          hasSimultaneousDisappearance = true;
+          break;
+        }
+      }
+
+      if (hasSimultaneousDisappearance) {
+        rejections['ambiguous-id'] += 1;
+        resetArrivalOnlyTransition(state);
+      } else {
+        const pollBracket = t - prevTs;
+        for (const item of disappeared) {
+          if (state.lastArrival !== null && state.lastArrival.stationId !== item.stopId) {
+            if (!topo.adjacency.has(hopKey(state.lastArrival.stationId, item.stopId))) {
+              rejections['non-adjacent-hop'] += 1;
+            } else {
+              const runSec = item.arrivalSec - state.lastArrival.arrivalSec;
+              const bracketWidthSec = state.lastArrival.bracketSec + pollBracket;
+              if (runSec >= minRunSec && runSec <= maxRunSec) {
+                events.push({
+                  lineId,
+                  vehicleId,
+                  from: state.lastArrival.stationId,
+                  to: item.stopId,
+                  runSec,
+                  kind: 'arrival-to-arrival',
+                  bracketWidthSec,
+                  observedAt: new Date(item.arrivalSec * 1000).toISOString(),
+                });
+              }
             }
           }
+          state.lastArrival = {
+            stationId: item.stopId,
+            arrivalSec: item.arrivalSec,
+            bracketSec: pollBracket,
+          };
         }
-        state.lastArrival = {
-          stationId: item.stopId,
-          arrivalSec: item.arrivalSec,
-          bracketSec: pollBracket,
-        };
       }
     }
 
     state.prevTs = t;
+    state.prevObsValid = true;
+    state.prevDirection = direction;
+    state.prevDestinationId = destinationId;
     state.prevStops = currentStops;
   };
 

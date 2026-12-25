@@ -11,7 +11,7 @@ import {
   buildTopologyFromStationSequences,
   parseCurrentLocation,
 } from '../learn';
-import type { ArrivalPoll, HopEvent, LineTopology } from '../learn';
+import type { ArrivalPoll, HopEvent, InferHopEventsResult, LineTopology } from '../learn';
 import {
   RUN_TIMES,
   RUN_TIMES_ATTRIBUTION,
@@ -1537,6 +1537,374 @@ describe('inferHopEvents — regression tests for review findings', () => {
     expect(conflictReversed.events).toHaveLength(0);
     expect(conflictForward.rejections['ambiguous-id']).toBe(1);
     expect(conflictReversed.rejections['ambiguous-id']).toBe(1);
+  });
+
+  test('rejects contradictory observations across separate polls with the same timestamp in either order', () => {
+    const topology = buildTopologyFromStationSequences();
+    const runConflict = (firstAt30: string, secondAt30: string, vehicleId: string): InferHopEventsResult =>
+      inferHopEvents(
+        [
+          { rows: [{ lineId: 'bakerloo', vehicleId, currentLocation: 'At Oxford Circus', timestamp: iso(T0) }] },
+          { rows: [{ lineId: 'bakerloo', vehicleId, currentLocation: firstAt30, timestamp: iso(T0 + 30) }] },
+          { rows: [{ lineId: 'bakerloo', vehicleId, currentLocation: secondAt30, timestamp: iso(T0 + 30) }] },
+          { rows: [{ lineId: 'bakerloo', vehicleId, currentLocation: 'At Piccadilly Circus', timestamp: iso(T0 + 60) }] },
+        ],
+        { topology },
+      );
+
+    const pccFirst = runConflict('Approaching Piccadilly Circus', "Approaching Regent's Park", '416a');
+    const rgpFirst = runConflict("Approaching Regent's Park", 'Approaching Piccadilly Circus', '416b');
+
+    expect(pccFirst.events).toHaveLength(0);
+    expect(rgpFirst.events).toHaveLength(0);
+    expect(pccFirst.rejections['ambiguous-id']).toBe(1);
+    expect(rgpFirst.rejections['ambiguous-id']).toBe(1);
+
+    // An agreeing duplicate at the same timestamp still produces the valid hop.
+    const dupAgree = runConflict('Approaching Piccadilly Circus', 'Approaching Piccadilly Circus', '416c');
+    expect(dupAgree.events).toHaveLength(1);
+    expect(dupAgree.events[0]).toMatchObject({
+      from: '940GZZLUOXC',
+      to: '940GZZLUPCC',
+      runSec: 30,
+    });
+    expect(Object.values(dupAgree.rejections).every((n) => n === 0)).toBe(true);
+  });
+
+  test('does not fabricate dwell from unrelated away observations while keeping the subsequent run', () => {
+    const topology = buildTopologyFromStationSequences();
+    const runWithInitialAway = (initialLocation: string, vehicleId: string): InferHopEventsResult =>
+      inferHopEvents(
+        [
+          { rows: [{ lineId: 'bakerloo', vehicleId, currentLocation: initialLocation, timestamp: iso(T0) }] },
+          { rows: [{ lineId: 'bakerloo', vehicleId, currentLocation: 'At Oxford Circus', timestamp: iso(T0 + 30) }] },
+          { rows: [{ lineId: 'bakerloo', vehicleId, currentLocation: 'Left Oxford Circus', timestamp: iso(T0 + 60) }] },
+          { rows: [{ lineId: 'bakerloo', vehicleId, currentLocation: 'At Piccadilly Circus', timestamp: iso(T0 + 90) }] },
+        ],
+        { topology },
+      );
+
+    for (const [initial, vid] of [
+      ['Approaching Elephant & Castle', '417a'],
+      ['Between Charing Cross and Embankment', '417b'],
+      ['Left Oxford Circus', '417c'],
+    ] as const) {
+      const res = runWithInitialAway(initial, vid);
+      expect(res.events).toHaveLength(1);
+      expect(res.events[0]).toMatchObject({
+        from: '940GZZLUOXC',
+        to: '940GZZLUPCC',
+        runSec: 30,
+      });
+      expect(res.events[0].dwellSec).toBeUndefined();
+      expect(Object.values(res.rejections).every((n) => n === 0)).toBe(true);
+    }
+
+    // Matching approach into Oxford Circus still produces the verified 30s dwell.
+    const supported = runWithInitialAway('Approaching Oxford Circus', '417d');
+    expect(supported.events).toHaveLength(1);
+    expect(supported.events[0]).toMatchObject({
+      from: '940GZZLUOXC',
+      to: '940GZZLUPCC',
+      runSec: 30,
+      dwellSec: 30,
+    });
+  });
+
+  test('fails closed order-independently when two arrival-only stops disappear with equal ETA', () => {
+    const topology = buildTopologyFromStationSequences();
+    const bankRow = {
+      lineId: 'dlr',
+      vehicleId: '418',
+      naptanId: '940GZZDLBNK',
+      expectedArrival: iso(T0 + 15),
+      timestamp: iso(T0),
+    };
+    const shadwellRow = {
+      lineId: 'dlr',
+      vehicleId: '418',
+      naptanId: '940GZZDLSHA',
+      expectedArrival: iso(T0 + 15),
+      timestamp: iso(T0),
+    };
+    const tail: ArrivalPoll[] = [
+      {
+        rows: [
+          {
+            lineId: 'dlr',
+            vehicleId: '418',
+            naptanId: '940GZZDLLIM',
+            expectedArrival: iso(T0 + 95),
+            timestamp: iso(T0 + 30),
+          },
+        ],
+      },
+      {
+        rows: [
+          {
+            lineId: 'dlr',
+            vehicleId: '418',
+            naptanId: '940GZZDLWFE',
+            expectedArrival: iso(T0 + 210),
+            timestamp: iso(T0 + 100),
+          },
+        ],
+      },
+    ];
+
+    const bankFirst = inferHopEvents([{ rows: [bankRow, shadwellRow] }, ...tail], { topology });
+    const shadwellFirst = inferHopEvents([{ rows: [shadwellRow, bankRow] }, ...tail], { topology });
+
+    expect(bankFirst.events).toHaveLength(0);
+    expect(shadwellFirst.events).toHaveLength(0);
+    expect(bankFirst.rejections['ambiguous-id']).toBe(1);
+    expect(shadwellFirst.rejections['ambiguous-id']).toBe(1);
+    expect(bankFirst.rejections['non-adjacent-hop']).toBe(0);
+    expect(shadwellFirst.rejections['non-adjacent-hop']).toBe(0);
+  });
+
+  test('derives arrival-only source timestamp and route metadata from retained freshest rows only', () => {
+    const topology = makeTestTopology();
+
+    // Stale Shadwell row carries a newer source timestamp (T0+40) than the fresh row (T0+30).
+    // Because the stale row is discarded before reading metadata, sourceTs stays T0+30 so
+    // Bank's ETA at T0+35 has not elapsed yet.
+    const freshShadwell = {
+      lineId: 'dlr',
+      vehicleId: '419a',
+      naptanId: '940GZZDLSHA',
+      expectedArrival: iso(T0 + 100),
+      timestamp: iso(T0 + 30),
+      read: iso(T0 + 44),
+    };
+    const staleShadwell = {
+      lineId: 'dlr',
+      vehicleId: '419a',
+      naptanId: '940GZZDLSHA',
+      expectedArrival: iso(T0 + 100),
+      timestamp: iso(T0 + 40),
+      read: iso(T0 + 41),
+    };
+    const runStaleTs = (poll2Rows: typeof freshShadwell[]): InferHopEventsResult =>
+      inferHopEvents(
+        [
+          {
+            rows: [
+              {
+                lineId: 'dlr',
+                vehicleId: '419a',
+                naptanId: '940GZZDLBNK',
+                expectedArrival: iso(T0 + 35),
+                timestamp: iso(T0),
+              },
+            ],
+          },
+          { rows: poll2Rows },
+          {
+            rows: [
+              {
+                lineId: 'dlr',
+                vehicleId: '419a',
+                naptanId: '940GZZDLLIM',
+                expectedArrival: iso(T0 + 200),
+                timestamp: iso(T0 + 110),
+              },
+            ],
+          },
+        ],
+        { topology },
+      );
+
+    expect(runStaleTs([freshShadwell, staleShadwell]).events).toHaveLength(0);
+    expect(runStaleTs([staleShadwell, freshShadwell]).events).toHaveLength(0);
+
+    // Stale duplicate with a conflicting direction must not reject an otherwise valid hop.
+    const resDir = inferHopEvents(
+      [
+        {
+          rows: [
+            {
+              lineId: 'dlr',
+              vehicleId: '419b',
+              naptanId: '940GZZDLBNK',
+              direction: 'outbound',
+              expectedArrival: iso(T0 + 20),
+              timestamp: iso(T0),
+            },
+            {
+              lineId: 'dlr',
+              vehicleId: '419b',
+              naptanId: '940GZZDLSHA',
+              direction: 'outbound',
+              expectedArrival: iso(T0 + 100),
+              timestamp: iso(T0),
+            },
+          ],
+        },
+        {
+          rows: [
+            {
+              lineId: 'dlr',
+              vehicleId: '419b',
+              naptanId: '940GZZDLSHA',
+              direction: 'inbound',
+              expectedArrival: iso(T0 + 100),
+              timestamp: iso(T0 + 30),
+              read: iso(T0 + 20),
+            },
+            {
+              lineId: 'dlr',
+              vehicleId: '419b',
+              naptanId: '940GZZDLSHA',
+              direction: 'outbound',
+              expectedArrival: iso(T0 + 100),
+              timestamp: iso(T0 + 30),
+              read: iso(T0 + 30),
+            },
+            {
+              lineId: 'dlr',
+              vehicleId: '419b',
+              naptanId: '940GZZDLLIM',
+              direction: 'outbound',
+              expectedArrival: iso(T0 + 220),
+              timestamp: iso(T0 + 30),
+              read: iso(T0 + 30),
+            },
+          ],
+        },
+        {
+          rows: [
+            {
+              lineId: 'dlr',
+              vehicleId: '419b',
+              naptanId: '940GZZDLLIM',
+              direction: 'outbound',
+              expectedArrival: iso(T0 + 220),
+              timestamp: iso(T0 + 110),
+            },
+          ],
+        },
+      ],
+      { topology },
+    );
+
+    expect(resDir.events).toHaveLength(1);
+    expect(resDir.events[0]).toMatchObject({ from: '940GZZDLBNK', to: '940GZZDLSHA', runSec: 80 });
+    expect(Object.values(resDir.rejections).every((n) => n === 0)).toBe(true);
+  });
+
+  test('enforces target learned after departure when arriving at the opposite neighbour', () => {
+    const topology = buildTopologyFromStationSequences();
+    const res = inferHopEvents(
+      [
+        { rows: [{ lineId: 'bakerloo', vehicleId: '420', currentLocation: 'At Oxford Circus', timestamp: iso(T0) }] },
+        { rows: [{ lineId: 'bakerloo', vehicleId: '420', currentLocation: 'Left Oxford Circus', timestamp: iso(T0 + 30) }] },
+        { rows: [{ lineId: 'bakerloo', vehicleId: '420', currentLocation: "Approaching Regent's Park", timestamp: iso(T0 + 60) }] },
+        { rows: [{ lineId: 'bakerloo', vehicleId: '420', currentLocation: 'At Piccadilly Circus', timestamp: iso(T0 + 90) }] },
+      ],
+      { topology },
+    );
+
+    expect(res.events).toHaveLength(0);
+    expect(res.rejections['ambiguous-id']).toBe(1);
+  });
+
+  test('ignores arrival-only disappearances whose ETA predates prevTs - maxGapSec', () => {
+    const topology = makeTestTopology();
+    const res = inferHopEvents(
+      [
+        {
+          rows: [
+            {
+              lineId: 'dlr',
+              vehicleId: '421',
+              naptanId: '940GZZDLBNK',
+              expectedArrival: iso(T0 - DEFAULT_MAX_GAP_SEC - 1),
+              timestamp: iso(T0),
+            },
+            {
+              lineId: 'dlr',
+              vehicleId: '421',
+              naptanId: '940GZZDLSHA',
+              expectedArrival: iso(T0 + 60),
+              timestamp: iso(T0),
+            },
+          ],
+        },
+        {
+          rows: [
+            {
+              lineId: 'dlr',
+              vehicleId: '421',
+              naptanId: '940GZZDLSHA',
+              expectedArrival: iso(T0 + 60),
+              timestamp: iso(T0 + 30),
+            },
+            {
+              lineId: 'dlr',
+              vehicleId: '421',
+              naptanId: '940GZZDLLIM',
+              expectedArrival: iso(T0 + 150),
+              timestamp: iso(T0 + 30),
+            },
+          ],
+        },
+        {
+          rows: [
+            {
+              lineId: 'dlr',
+              vehicleId: '421',
+              naptanId: '940GZZDLLIM',
+              expectedArrival: iso(T0 + 150),
+              timestamp: iso(T0 + 90),
+            },
+          ],
+        },
+      ],
+      { topology },
+    );
+
+    expect(res.events).toHaveLength(0);
+  });
+
+  test('rejects conflicting arrival-only ETAs across separate polls with the same timestamp', () => {
+    const topology = makeTestTopology();
+    const run = (firstEta: number, secondEta: number, vehicleId: string): InferHopEventsResult =>
+      inferHopEvents(
+        [
+          {
+            rows: [
+              { lineId: 'dlr', vehicleId, naptanId: '940GZZDLBNK', expectedArrival: iso(T0 + firstEta), timestamp: iso(T0) },
+              { lineId: 'dlr', vehicleId, naptanId: '940GZZDLSHA', expectedArrival: iso(T0 + 100), timestamp: iso(T0) },
+            ],
+          },
+          {
+            rows: [
+              { lineId: 'dlr', vehicleId, naptanId: '940GZZDLBNK', expectedArrival: iso(T0 + secondEta), timestamp: iso(T0) },
+              { lineId: 'dlr', vehicleId, naptanId: '940GZZDLSHA', expectedArrival: iso(T0 + 100), timestamp: iso(T0) },
+            ],
+          },
+          {
+            rows: [
+              { lineId: 'dlr', vehicleId, naptanId: '940GZZDLSHA', expectedArrival: iso(T0 + 100), timestamp: iso(T0 + 30) },
+              { lineId: 'dlr', vehicleId, naptanId: '940GZZDLLIM', expectedArrival: iso(T0 + 220), timestamp: iso(T0 + 30) },
+            ],
+          },
+          {
+            rows: [
+              { lineId: 'dlr', vehicleId, naptanId: '940GZZDLLIM', expectedArrival: iso(T0 + 220), timestamp: iso(T0 + 110) },
+            ],
+          },
+        ],
+        { topology },
+      );
+
+    const a = run(10, 25, '422a');
+    const b = run(25, 10, '422b');
+    expect(a.events).toHaveLength(0);
+    expect(b.events).toHaveLength(0);
+    expect(a.rejections['ambiguous-id']).toBe(1);
+    expect(b.rejections['ambiguous-id']).toBe(1);
   });
 });
 
