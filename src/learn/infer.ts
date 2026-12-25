@@ -11,6 +11,7 @@ import type {
   InferHopEventsResult,
   LineTopology,
   RejectionCounts,
+  RejectionReason,
 } from './types';
 
 /** Default maximum allowed gap in seconds between consecutive vehicle observations. */
@@ -265,6 +266,15 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
         return;
       }
       if (t === state.prevTs) {
+        // A repeated timestamp is normally a duplicate observation, but a poll
+        // mixing bare "At Platform" with an away location is still a conflict.
+        if (hasAtPlatformRow && locationText !== null) {
+          const repeated = parseCurrentLocation(locationText);
+          if (repeated?.state === 'away') {
+            rejections['ambiguous-id'] += 1;
+            resetLocationTransition(state);
+          }
+        }
         return;
       }
       if (t - state.prevTs > maxGapSec) {
@@ -374,41 +384,74 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     }
 
     const originId = state.dep?.stationId ?? state.lastAt?.stationId ?? null;
-    if (originId !== null) {
-      if (parsed.phase === 'departed') {
+    const isAdjacentToOrigin = (stationId: string): boolean =>
+      originId !== null &&
+      (topo.adjacency.has(hopKey(originId, stationId)) ||
+        topo.adjacency.has(hopKey(stationId, originId)));
+    const rejectAway = (reason: RejectionReason): void => {
+      rejections[reason] += 1;
+      resetLocationTransition(state);
+    };
+
+    if (parsed.phase === 'departed') {
+      if (originId !== null) {
         const depStationId = resolver.resolve(parsed.stationText);
         if (depStationId === null) {
-          rejections['unresolved-station'] += 1;
-          resetLocationTransition(state);
+          rejectAway('unresolved-station');
           return;
         }
         if (depStationId !== originId) {
-          rejections['ambiguous-id'] += 1;
-          resetLocationTransition(state);
+          rejectAway('ambiguous-id');
           return;
         }
-      } else if (parsed.phase === 'approaching') {
-        const approachStationId = resolver.resolve(parsed.stationText);
-        if (approachStationId !== null && approachStationId === originId) {
-          rejections['ambiguous-id'] += 1;
-          resetLocationTransition(state);
+      }
+    } else if (parsed.phase === 'approaching') {
+      // "Approaching S" means the vehicle is heading into S, so S must be a
+      // resolved neighbour of the active origin (either travel direction).
+      const approachStationId = resolver.resolve(parsed.stationText);
+      if (approachStationId === null) {
+        rejectAway('unresolved-station');
+        return;
+      }
+      if (originId !== null) {
+        if (approachStationId === originId) {
+          rejectAway('ambiguous-id');
           return;
         }
-      } else if (parsed.phase === 'between') {
-        const parts = parsed.stationText.split(/\s+and\s+/i);
-        if (parts.length === 2) {
-          const stationA = resolver.resolve(parts[0]);
-          const stationB = resolver.resolve(parts[1]);
-          if (
-            stationA !== null &&
-            stationB !== null &&
-            stationA !== originId &&
-            stationB !== originId
-          ) {
-            rejections['ambiguous-id'] += 1;
-            resetLocationTransition(state);
-            return;
-          }
+        if (!isAdjacentToOrigin(approachStationId)) {
+          rejectAway('non-adjacent-hop');
+          return;
+        }
+      }
+    } else if (parsed.phase === 'between') {
+      // Station names may themselves contain "and" ("Elephant and Castle"), so
+      // try every " and " split and keep those whose two sides both resolve.
+      const text = parsed.stationText;
+      const candidates: Array<readonly [string, string]> = [];
+      for (const match of text.matchAll(/\s+and\s+/gi)) {
+        const left = resolver.resolve(text.slice(0, match.index));
+        const right = resolver.resolve(text.slice(match.index + match[0].length));
+        if (left !== null && right !== null) candidates.push([left, right]);
+      }
+      const pair =
+        candidates.find(([a, b]) => originId !== null && (a === originId || b === originId)) ??
+        candidates[0];
+      if (pair === undefined) {
+        rejectAway('unresolved-station');
+        return;
+      }
+      if (originId !== null) {
+        const [a, b] = pair;
+        if (a !== originId && b !== originId) {
+          rejectAway('ambiguous-id');
+          return;
+        }
+        const other = a === originId ? b : a;
+        const adjacentPair =
+          topo.adjacency.has(hopKey(a, b)) || topo.adjacency.has(hopKey(b, a));
+        if (other === originId || !adjacentPair || !isAdjacentToOrigin(other)) {
+          rejectAway('non-adjacent-hop');
+          return;
         }
       }
     }

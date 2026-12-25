@@ -67,6 +67,15 @@ export const parseCurrentLocation = (location: string | null | undefined): Parse
   return null;
 };
 
+/**
+ * Location-string spellings that differ from the station names in the bundled
+ * sequences, keyed and valued by {@link normalizeStationName} output.
+ */
+const LOCATION_NAME_ALIASES: ReadonlyMap<string, string> = new Map([
+  ['saintjohnwood', 'saintjohnswood'],
+  ['heathrowterminal123', 'heathrowterminals2and3'],
+]);
+
 /** Pre-indexed normalised station lookup for a single line. */
 export interface StationNameResolver {
   resolve(stationText: string): string | null;
@@ -95,7 +104,8 @@ export const createStationNameResolver = (topology: LineTopology): StationNameRe
 
   return {
     resolve(stationText: string): string | null {
-      const norm = normalizeStationName(stationText);
+      const rawNorm = normalizeStationName(stationText);
+      const norm = LOCATION_NAME_ALIASES.get(rawNorm) ?? rawNorm;
       if (norm.length < 3) return null;
 
       if (exact.has(norm)) {

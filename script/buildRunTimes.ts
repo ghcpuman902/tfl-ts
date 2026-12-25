@@ -61,10 +61,12 @@ export const collectInputFiles = (inputs: readonly string[]): string[] => {
     const stat = statSync(resolved);
     if (stat.isFile()) {
       if (SUPPORTED_EXT_RE.test(resolved)) {
+        // Keep the path as given so chronological file names decide processing
+        // order; the canonical target only identifies duplicates.
         const canonical = canonicalPath(resolved);
         if (!seenFiles.has(canonical)) {
           seenFiles.add(canonical);
-          files.push(canonical);
+          files.push(resolved);
         }
       }
       return;

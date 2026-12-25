@@ -1,5 +1,5 @@
 import { LINE_STATION_SEQUENCES } from '../generated/meta/StationSequence';
-import { hopKey } from '../meta/runTimes';
+import { hopKey } from '../meta/runTimesSchema';
 import type { LineTopology } from './types';
 
 let cachedDefaultTopology: Map<string, LineTopology> | null = null;

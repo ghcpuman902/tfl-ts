@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
@@ -8,6 +8,7 @@ import {
   DEFAULT_MIN_SAMPLES,
   aggregateHopEvents,
   inferHopEvents,
+  buildTopologyFromStationSequences,
   parseCurrentLocation,
 } from '../learn';
 import type { ArrivalPoll, HopEvent, LineTopology } from '../learn';
@@ -1122,14 +1123,14 @@ describe('inferHopEvents — regression tests for review findings', () => {
   });
 
   test('does not emit future arrivals when DLR predictions disappear early, and distinguishes missing ETA', () => {
-    // Bundled DLR topology: Bank (940GZZDLBNK) -> Shadwell (940GZZDLSHS) -> Limehouse (940GZZDLLIM).
+    // Bundled DLR topology: Bank (940GZZDLBNK) -> Shadwell (940GZZDLSHA) -> Limehouse (940GZZDLLIM).
     // Two predictions due 300s and 450s in the future vanish after 30s -> must emit 0 events.
     const futureDisappearancePolls: ArrivalPoll[] = [
       {
         receivedAt: T0 * 1000,
         rows: [
           { lineId: 'dlr', vehicleId: '405', naptanId: '940GZZDLBNK', expectedArrival: iso(T0 + 300), timestamp: iso(T0) },
-          { lineId: 'dlr', vehicleId: '405', naptanId: '940GZZDLSHS', expectedArrival: iso(T0 + 450), timestamp: iso(T0) },
+          { lineId: 'dlr', vehicleId: '405', naptanId: '940GZZDLSHA', expectedArrival: iso(T0 + 450), timestamp: iso(T0) },
           { lineId: 'dlr', vehicleId: '405', naptanId: '940GZZDLLIM', expectedArrival: iso(T0 + 600), timestamp: iso(T0) },
         ],
       },
@@ -1241,6 +1242,82 @@ describe('inferHopEvents — regression tests for review findings', () => {
     });
     expect(table.window.coveragePct).toBe(45.5);
   });
+
+  test('checks platform/away conflicts before ignoring a repeated timestamp', () => {
+    const topology = makeTestTopology();
+    const polls: ArrivalPoll[] = [
+      { rows: [{ lineId: 'bakerloo', vehicleId: '409', currentLocation: 'At Oxford Circus', timestamp: iso(T0) }] },
+      {
+        // Same timestamp as the previous poll, mixing bare "At Platform" with an away location.
+        rows: [
+          { lineId: 'bakerloo', vehicleId: '409', naptanId: '940GZZLUOXC', currentLocation: 'At Platform', timestamp: iso(T0) },
+          { lineId: 'bakerloo', vehicleId: '409', naptanId: '940GZZLUPCC', currentLocation: 'Left Oxford Circus', timestamp: iso(T0) },
+        ],
+      },
+      { rows: [{ lineId: 'bakerloo', vehicleId: '409', currentLocation: 'Left Oxford Circus', timestamp: iso(T0 + 30) }] },
+      { rows: [{ lineId: 'bakerloo', vehicleId: '409', currentLocation: 'At Piccadilly Circus', timestamp: iso(T0 + 60) }] },
+    ];
+
+    const res = inferHopEvents(polls, { topology });
+    expect(res.events).toHaveLength(0);
+    expect(res.rejections['ambiguous-id']).toBe(1);
+  });
+
+  test('rejects approaching a station that is not adjacent to the active origin', () => {
+    const topology = makeTestTopology();
+    const polls: ArrivalPoll[] = [
+      { rows: [{ lineId: 'bakerloo', vehicleId: '410', currentLocation: 'At Oxford Circus', timestamp: iso(T0) }] },
+      { rows: [{ lineId: 'bakerloo', vehicleId: '410', currentLocation: 'Approaching Charing Cross', timestamp: iso(T0 + 30) }] },
+      { rows: [{ lineId: 'bakerloo', vehicleId: '410', currentLocation: 'At Piccadilly Circus', timestamp: iso(T0 + 60) }] },
+    ];
+
+    const res = inferHopEvents(polls, { topology });
+    expect(res.events).toHaveLength(0);
+    expect(res.rejections['non-adjacent-hop']).toBe(1);
+
+    const unresolved = inferHopEvents(
+      [
+        { rows: [{ lineId: 'bakerloo', vehicleId: '410b', currentLocation: 'At Oxford Circus', timestamp: iso(T0) }] },
+        { rows: [{ lineId: 'bakerloo', vehicleId: '410b', currentLocation: 'Approaching Nowhere Halt', timestamp: iso(T0 + 30) }] },
+        { rows: [{ lineId: 'bakerloo', vehicleId: '410b', currentLocation: 'At Piccadilly Circus', timestamp: iso(T0 + 60) }] },
+      ],
+      { topology },
+    );
+    expect(unresolved.events).toHaveLength(0);
+    expect(unresolved.rejections['unresolved-station']).toBe(1);
+  });
+
+  test('rejects a between location whose stations cannot both be resolved', () => {
+    const topology = makeTestTopology();
+    const polls: ArrivalPoll[] = [
+      { rows: [{ lineId: 'bakerloo', vehicleId: '411', currentLocation: 'At Oxford Circus', timestamp: iso(T0) }] },
+      { rows: [{ lineId: 'bakerloo', vehicleId: '411', currentLocation: 'Between Oxford Circus and Nowhere Halt', timestamp: iso(T0 + 30) }] },
+      { rows: [{ lineId: 'bakerloo', vehicleId: '411', currentLocation: 'At Piccadilly Circus', timestamp: iso(T0 + 60) }] },
+    ];
+
+    const res = inferHopEvents(polls, { topology });
+    expect(res.events).toHaveLength(0);
+    expect(res.rejections['unresolved-station']).toBe(1);
+  });
+
+  test('keeps adjacent approaching and between locations, including names containing "and"', () => {
+    const bakerloo = buildTopologyFromStationSequences().get('bakerloo');
+    expect(bakerloo).toBeDefined();
+    if (!bakerloo) return;
+    const topology = new Map<string, LineTopology>([['bakerloo', bakerloo]]);
+    const polls: ArrivalPoll[] = [
+      { rows: [{ lineId: 'bakerloo', vehicleId: '412', currentLocation: 'At Elephant & Castle', timestamp: iso(T0) }] },
+      { rows: [{ lineId: 'bakerloo', vehicleId: '412', currentLocation: 'Between Lambeth North and Elephant and Castle', timestamp: iso(T0 + 30) }] },
+      { rows: [{ lineId: 'bakerloo', vehicleId: '412', currentLocation: 'Approaching Lambeth North', timestamp: iso(T0 + 60) }] },
+      { rows: [{ lineId: 'bakerloo', vehicleId: '412', currentLocation: 'At Lambeth North', timestamp: iso(T0 + 90) }] },
+    ];
+
+    const res = inferHopEvents(polls, { topology });
+    expect(res.events).toHaveLength(1);
+    expect(res.events[0].from).toBe('940GZZLUEAC');
+    expect(res.events[0].to).toBe('940GZZLULBN');
+    expect(Object.values(res.rejections).every((n) => n === 0)).toBe(true);
+  });
 });
 
 describe('script/buildRunTimes — deduplication and invalid-input guards', () => {
@@ -1329,6 +1406,53 @@ describe('script/buildRunTimes — deduplication and invalid-input guards', () =
       expect(run.status).not.toBe(0);
       expect(run.stderr).toContain('No valid poll records');
       expect(readFileSync(outFile, 'utf8')).toBe(sentinel);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('orders chronologically named symlinks by their own names, not their targets', () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'tfl-ts-runtimes-symlink-order-'));
+    try {
+      const first = [
+        { receivedAt: T0 * 1000, rows: [{ lineId: 'bakerloo', vehicleId: '502', currentLocation: 'At Oxford Circus', timestamp: iso(T0) }] },
+        { receivedAt: (T0 + 30) * 1000, rows: [{ lineId: 'bakerloo', vehicleId: '502', currentLocation: 'Left Oxford Circus', timestamp: iso(T0 + 30) }] },
+      ];
+      const second = [
+        { receivedAt: (T0 + 90) * 1000, rows: [{ lineId: 'bakerloo', vehicleId: '502', currentLocation: 'At Piccadilly Circus', timestamp: iso(T0 + 90) }] },
+      ];
+      const toNdjson = (items: object[]): string => items.map((obj) => JSON.stringify(obj)).join('\n') + '\n';
+
+      mkdirSync(path.join(tmpDir, 'z'));
+      mkdirSync(path.join(tmpDir, 'a'));
+      const linksDir = path.join(tmpDir, 'links');
+      mkdirSync(linksDir);
+      writeFileSync(path.join(tmpDir, 'z', 'first.ndjson'), toNdjson(first), 'utf8');
+      writeFileSync(path.join(tmpDir, 'a', 'second.ndjson'), toNdjson(second), 'utf8');
+      symlinkSync(path.join('..', 'z', 'first.ndjson'), path.join(linksDir, '01.ndjson'));
+      symlinkSync(path.join('..', 'a', 'second.ndjson'), path.join(linksDir, '02.ndjson'));
+
+      const outFile = path.join(tmpDir, 'out', 'runTimes.ts');
+      const repoRoot = path.resolve(__dirname, '../..');
+      const stdout = execFileSync(
+        path.join(repoRoot, 'node_modules', '.bin', 'ts-node'),
+        [
+          path.join(repoRoot, 'script', 'buildRunTimes.ts'),
+          '--in',
+          linksDir,
+          '--out',
+          outFile,
+          '--min-samples',
+          '1',
+          '--generated-at',
+          '2026-12-23T00:00:00.000Z',
+        ],
+        { cwd: repoRoot, encoding: 'utf8' },
+      );
+
+      expect(stdout).toContain('files=2');
+      expect(stdout).toContain('events=1');
+      expect(readFileSync(outFile, 'utf8')).toContain('"940GZZLUOXC>940GZZLUPCC"');
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
