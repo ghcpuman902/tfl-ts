@@ -163,7 +163,7 @@ const MODE_QUALIFIER_PATTERNS: ReadonlyArray<{ re: RegExp; mode: RailMode }> = [
   { re: /\bunderground\b/i, mode: 'underground' },
 ];
 
-/** Extract all line IDs explicitly referenced inside a qualifier fragment. */
+/** Extract all line IDs explicitly referenced inside a canonical station name fragment. */
 const extractQualifierLines = (fragment: string): Set<string> => {
   const lines = new Set<string>();
   for (const { re, lines: matched } of LINE_QUALIFIER_PATTERNS) {
@@ -172,6 +172,21 @@ const extractQualifierLines = (fragment: string): Set<string> => {
     }
   }
   return lines;
+};
+
+/**
+ * Extract one line-ID set per matched line-qualifier pattern so mixed
+ * qualifiers such as "(H&C and Bakerloo)" require EVERY named line to be
+ * compatible with the station/line.
+ */
+const extractQualifierLineGroups = (fragment: string): Set<string>[] => {
+  const groups: Set<string>[] = [];
+  for (const { re, lines: matched } of LINE_QUALIFIER_PATTERNS) {
+    if (re.test(fragment)) {
+      groups.push(new Set(matched));
+    }
+  }
+  return groups;
 };
 
 /** Extract all rail modes explicitly referenced inside a fragment. */
@@ -243,37 +258,66 @@ const parseStationQuery = (stationText: string): ParsedStationQuery => {
   for (const match of stationText.matchAll(/\(([^)]+)\)/g)) {
     const inner = match[1];
     if (TRACK_CODE_PAREN_RE.test(inner)) continue;
-    const lines = extractQualifierLines(inner);
-    if (lines.size > 0) {
-      lineQualifierGroups.push(lines);
+    const groups = extractQualifierLineGroups(inner);
+    if (groups.length > 0) {
+      lineQualifierGroups.push(...groups);
     } else if (/\bline\b/i.test(inner)) {
       hasUnknownLineQualifier = true;
     }
   }
 
-  // 2. Inspect dashed/hyphenated trailing qualifiers (e.g. "Paddington - H&C",
-  //    "Paddington - District Line"), before stripping platform suffixes.
-  const withoutPlatform = stationText
-    .replace(/,?\s*\bheading\s+towards\b.*$/i, '')
-    .replace(/\bplat?form(?:\s*\d+)?.*$/i, '')
-    .replace(/\s+\bp\d+\b.*$/i, '')
-    .trim();
-  let coreText = withoutPlatform;
-
-  const dashMatch = /^(.*?)\s+[-–—]\s+([^()]+)$/.exec(coreText);
-  if (dashMatch) {
-    const tail = dashMatch[2].trim();
-    const tailLines = extractQualifierLines(tail);
-    const tailModes = extractModes(tail);
-    if (tailLines.size > 0) {
-      lineQualifierGroups.push(tailLines);
-      coreText = dashMatch[1].trim();
-    } else if (tailModes.size > 0) {
-      coreText = dashMatch[1].trim();
-    } else if (/\bline\b/i.test(tail)) {
-      hasUnknownLineQualifier = true;
+  const stripTrailingDashQualifiers = (input: string): string => {
+    let text = input.trim();
+    while (true) {
+      const dashMatch = /^(.*?)\s+[-–—]\s+([^()]+)$/.exec(text);
+      if (!dashMatch) break;
+      const tail = dashMatch[2].trim();
+      const tailGroups = extractQualifierLineGroups(tail);
+      const tailModes = extractModes(tail);
+      if (tailGroups.length > 0) {
+        lineQualifierGroups.push(...tailGroups);
+        text = dashMatch[1].trim();
+      } else if (tailModes.size > 0) {
+        text = dashMatch[1].trim();
+      } else if (/\bline\b/i.test(tail)) {
+        hasUnknownLineQualifier = true;
+        text = dashMatch[1].trim();
+      } else {
+        break;
+      }
     }
+    return text;
+  };
+
+  // 2. Inspect dashed/hyphenated trailing qualifiers BEFORE stripping heading or
+  //    platform suffixes (catches "Platform 2 - Bakerloo", "P2 - District Line",
+  //    "heading towards Edgware Road - Bakerloo").
+  let workingText = stripTrailingDashQualifiers(stationText);
+
+  // 3. Strip destination text ("heading towards ...") separately from station
+  //    qualifiers so destination names like "Hammersmith" are not misread as line
+  //    qualifiers while any trailing dashed/parenthetical qualifier was already captured.
+  workingText = workingText.replace(/,?\s*\bheading\s+towards\b.*$/i, '').trim();
+
+  // 4. Inspect any unparenthesized line qualifier inside a platform suffix
+  //    (e.g. "Platform 2 Bakerloo Line", "Plaform 2 District") BEFORE stripping it.
+  const platMatch = /(?:\bplat?form(?:\s*\d+)?|\s+\bp\d+\b)(.*)$/i.exec(workingText);
+  if (platMatch) {
+    const platTail = platMatch[1].replace(/\([^)]*\)/g, ' ').trim();
+    if (platTail.length > 0) {
+      const platGroups = extractQualifierLineGroups(platTail);
+      if (platGroups.length > 0) {
+        lineQualifierGroups.push(...platGroups);
+      } else if (/\bline\b/i.test(platTail)) {
+        hasUnknownLineQualifier = true;
+      }
+    }
+    workingText = workingText.slice(0, platMatch.index).trim();
   }
+
+  // 5. Also capture dashed qualifiers that sat immediately before a stripped
+  //    platform/heading suffix (e.g. "Paddington - District Line Platform 2").
+  let coreText = stripTrailingDashQualifiers(workingText);
 
   // 3. Strip recognised benign suffixes from coreText:
   //    - track/point code parentheticals "(20B-20A)"
@@ -351,6 +395,17 @@ export interface StationNameResolver {
  */
 export const createStationNameResolver = (topology: LineTopology): StationNameResolver => {
   const exact = new Map<string, string | null>();
+  const coreCandidates = new Map<string, string[]>();
+  const addCoreCandidate = (norm: string, id: string): void => {
+    if (norm.length < 3) return;
+    let list = coreCandidates.get(norm);
+    if (!list) {
+      list = [id];
+      coreCandidates.set(norm, list);
+    } else if (!list.includes(id)) {
+      list.push(id);
+    }
+  };
   const stationMeta = new Map<string, { canonicalLines: Set<string>; canonicalModes: Set<RailMode> }>();
   const entries: Array<{ norm: string; id: string }> = [];
 
@@ -364,6 +419,7 @@ export const createStationNameResolver = (topology: LineTopology): StationNameRe
       exact.set(norm, null);
     }
     entries.push({ norm, id });
+    addCoreCandidate(norm, id);
 
     const canonicalLines = new Set<string>();
     for (const match of name.matchAll(/\(([^)]+)\)/g)) {
@@ -384,7 +440,9 @@ export const createStationNameResolver = (topology: LineTopology): StationNameRe
     const unqualified = withoutLineQualifier(name);
     if (unqualified === name) continue;
     const norm = normalizeStationName(unqualified);
-    if (norm.length < 3 || exact.has(norm)) continue;
+    if (norm.length < 3) continue;
+    addCoreCandidate(norm, id);
+    if (exact.has(norm)) continue;
     exact.set(norm, id);
   }
 
@@ -426,12 +484,34 @@ export const createStationNameResolver = (topology: LineTopology): StationNameRe
         return hit !== null && isCompatibleWithStation(query, hit) ? hit : null;
       }
 
-      // 2. Exact match on core form after stripping benign suffixes (e.g.
+      // 2. Match on core form after stripping benign suffixes (e.g.
       //    "Oxford Circus (Bakerloo)", "Edgware Road (20B-20A)",
-      //    "Paddington (Suburban) (20B-20A)", "Shepherd's Bush Underground").
-      if (coreAliased.length >= 3 && exact.has(coreAliased)) {
-        const hit = exact.get(coreAliased) ?? null;
-        return hit !== null && isCompatibleWithStation(query, hit) ? hit : null;
+      //    "Paddington (Suburban) (20B-20A)", "Paddington (H&C)" on Circle).
+      if (coreAliased.length >= 3) {
+        if (query.lineQualifierGroups.length > 0) {
+          const candidates = coreCandidates.get(coreAliased);
+          if (candidates && candidates.length > 0) {
+            const compatible = candidates.filter((id) => isCompatibleWithStation(query, id));
+            if (compatible.length === 1) return compatible[0];
+            if (compatible.length === 0) return null;
+            const exactCanonical = compatible.filter((id) => {
+              const meta = stationMeta.get(id);
+              return (
+                meta !== undefined &&
+                query.lineQualifierGroups.every((group) =>
+                  [...group].some((lid) => meta.canonicalLines.has(lid)),
+                )
+              );
+            });
+            if (exactCanonical.length === 1) return exactCanonical[0];
+            const hit = exact.get(coreAliased) ?? null;
+            return hit !== null && compatible.includes(hit) ? hit : null;
+          }
+        }
+        if (exact.has(coreAliased)) {
+          const hit = exact.get(coreAliased) ?? null;
+          return hit !== null && isCompatibleWithStation(query, hit) ? hit : null;
+        }
       }
 
       const norm = coreAliased;

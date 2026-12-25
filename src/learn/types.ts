@@ -82,6 +82,8 @@ export interface InferHopEventsOptions {
   topology?: ReadonlyMap<string, LineTopology>;
   /** Maximum allowed gap in seconds between consecutive source timestamps for a vehicle (default 90). */
   maxGapSec?: number;
+  /** Maximum lag in seconds behind a vehicle's latest seen timestamp kept open for out-of-order and overlapping poll reconciliation (defaults to `Math.max(maxGapSec, 90)`). */
+  reorderWindowSec?: number;
   /** Lines that lack reliable `currentLocation` strings and use arrival-to-arrival inference instead. */
   arrivalOnlyLines?: ReadonlySet<string>;
   /** Minimum accepted run duration in seconds (default 10). */
