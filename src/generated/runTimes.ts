@@ -525,7 +525,7 @@ export const RUN_TIMES_DATA: RunTimeTable = {
         ]
       },
       "940GZZLUWLO>940GZZLULBN": {
-        "n": 299,
+        "n": 298,
         "run": [
           36,
           58,
@@ -1768,18 +1768,13 @@ export const RUN_TIMES_DATA: RunTimeTable = {
     },
     "circle": {
       "940GZZLUALD>940GZZLUTWH": {
-        "n": 82,
+        "n": 27,
         "run": [
-          39,
-          61,
-          87
+          42,
+          63,
+          88
         ],
-        "kind": "run",
-        "dwell": [
-          50,
-          84,
-          147
-        ]
+        "kind": "run"
       },
       "940GZZLUBBN>940GZZLUMGT": {
         "n": 33,
@@ -2201,12 +2196,7 @@ export const RUN_TIMES_DATA: RunTimeTable = {
           64,
           87
         ],
-        "kind": "run",
-        "dwell": [
-          33,
-          59,
-          80
-        ]
+        "kind": "run"
       },
       "940GZZLUVIC>940GZZLUSJP": {
         "n": 49,
@@ -2828,7 +2818,7 @@ export const RUN_TIMES_DATA: RunTimeTable = {
         ],
         "kind": "run",
         "dwell": [
-          59,
+          60,
           95,
           139
         ]
@@ -3764,18 +3754,13 @@ export const RUN_TIMES_DATA: RunTimeTable = {
     },
     "hammersmith-city": {
       "940GZZLUADE>940GZZLULVT": {
-        "n": 189,
+        "n": 20,
         "run": [
-          40,
-          69,
-          206
+          99,
+          191,
+          293
         ],
-        "kind": "run",
-        "dwell": [
-          47,
-          86,
-          259
-        ]
+        "kind": "run"
       },
       "940GZZLUADE>940GZZLUWPL": {
         "n": 231,
@@ -3786,9 +3771,9 @@ export const RUN_TIMES_DATA: RunTimeTable = {
         ],
         "kind": "run",
         "dwell": [
-          42,
+          41,
           62,
-          117
+          104
         ]
       },
       "940GZZLUBBB>940GZZLUBWR": {
@@ -3960,13 +3945,18 @@ export const RUN_TIMES_DATA: RunTimeTable = {
         ]
       },
       "940GZZLUERC>940GZZLUPAH": {
-        "n": 60,
+        "n": 263,
         "run": [
           51,
-          84,
-          132
+          83,
+          130
         ],
-        "kind": "run"
+        "kind": "run",
+        "dwell": [
+          50,
+          88,
+          162
+        ]
       },
       "940GZZLUESQ>940GZZLUGPS": {
         "n": 102,
@@ -4154,18 +4144,13 @@ export const RUN_TIMES_DATA: RunTimeTable = {
         "kind": "run"
       },
       "940GZZLULVT>940GZZLUADE": {
-        "n": 226,
+        "n": 39,
         "run": [
-          45,
-          70,
-          169
+          53,
+          87,
+          242
         ],
-        "kind": "run",
-        "dwell": [
-          38,
-          65,
-          99
-        ]
+        "kind": "run"
       },
       "940GZZLULVT>940GZZLUMGT": {
         "n": 129,
@@ -4176,9 +4161,9 @@ export const RUN_TIMES_DATA: RunTimeTable = {
         ],
         "kind": "run",
         "dwell": [
-          42,
-          62,
-          126
+          53,
+          81,
+          230
         ]
       },
       "940GZZLUMED>940GZZLUBWR": {
@@ -4220,7 +4205,7 @@ export const RUN_TIMES_DATA: RunTimeTable = {
         "dwell": [
           32,
           54,
-          85
+          82
         ]
       },
       "940GZZLUMGT>940GZZLULVT": {
@@ -4238,13 +4223,32 @@ export const RUN_TIMES_DATA: RunTimeTable = {
         ]
       },
       "940GZZLUPAH>940GZZLUERC": {
-        "n": 106,
+        "n": 239,
         "run": [
-          46,
-          77,
-          189
+          52,
+          84,
+          155
         ],
-        "kind": "run"
+        "kind": "run",
+        "dwell": [
+          45,
+          66,
+          100
+        ]
+      },
+      "940GZZLUPAH>940GZZLURYO": {
+        "n": 83,
+        "run": [
+          31,
+          50,
+          78
+        ],
+        "kind": "run",
+        "dwell": [
+          41,
+          57,
+          84
+        ]
       },
       "940GZZLUPLW>940GZZLUUPK": {
         "n": 247,
@@ -4274,6 +4278,20 @@ export const RUN_TIMES_DATA: RunTimeTable = {
           77
         ]
       },
+      "940GZZLURYO>940GZZLUPAH": {
+        "n": 87,
+        "run": [
+          32,
+          52,
+          77
+        ],
+        "kind": "run",
+        "dwell": [
+          34,
+          63,
+          83
+        ]
+      },
       "940GZZLURYO>940GZZLUWSP": {
         "n": 174,
         "run": [
@@ -4281,7 +4299,12 @@ export const RUN_TIMES_DATA: RunTimeTable = {
           60,
           83
         ],
-        "kind": "run"
+        "kind": "run",
+        "dwell": [
+          38,
+          60,
+          76
+        ]
       },
       "940GZZLUSBM>940GZZLUGHK": {
         "n": 49,
@@ -4432,8 +4455,8 @@ export const RUN_TIMES_DATA: RunTimeTable = {
         "kind": "run",
         "dwell": [
           32,
-          54,
-          78
+          52,
+          79
         ]
       },
       "940GZZLUWSP>940GZZLURYO": {
@@ -4495,7 +4518,7 @@ export const RUN_TIMES_DATA: RunTimeTable = {
         ]
       },
       "940GZZLUBND>940GZZLUGPK": {
-        "n": 737,
+        "n": 736,
         "run": [
           39,
           61,
@@ -4789,9 +4812,9 @@ export const RUN_TIMES_DATA: RunTimeTable = {
         ]
       },
       "940GZZLULNB>940GZZLUBMY": {
-        "n": 720,
+        "n": 719,
         "run": [
-          50,
+          49,
           73,
           118
         ],
@@ -5173,11 +5196,11 @@ export const RUN_TIMES_DATA: RunTimeTable = {
     },
     "metropolitan": {
       "940GZZLUALD>940GZZLULVT": {
-        "n": 133,
+        "n": 131,
         "run": [
           41,
           63,
-          100
+          98
         ],
         "kind": "run"
       },
@@ -5335,7 +5358,7 @@ export const RUN_TIMES_DATA: RunTimeTable = {
         ]
       },
       "940GZZLUFCN>940GZZLUBBN": {
-        "n": 88,
+        "n": 87,
         "run": [
           32,
           58,
@@ -7699,11 +7722,11 @@ export const RUN_TIMES_DATA: RunTimeTable = {
         ]
       },
       "940GZZLUHBN>940GZZLUCGN": {
-        "n": 367,
+        "n": 366,
         "run": [
           37,
           60,
-          81
+          82
         ],
         "kind": "run",
         "dwell": [
@@ -8253,11 +8276,11 @@ export const RUN_TIMES_DATA: RunTimeTable = {
         ]
       },
       "940GZZLURSQ>940GZZLUHBN": {
-        "n": 315,
+        "n": 316,
         "run": [
           34,
           55,
-          79
+          80
         ],
         "kind": "run",
         "dwell": [
@@ -8389,7 +8412,7 @@ export const RUN_TIMES_DATA: RunTimeTable = {
         "dwell": [
           35,
           61,
-          82
+          81
         ]
       },
       "940GZZLUSKS>940GZZLUKNB": {

@@ -10,8 +10,15 @@ import {
   inferHopEvents,
   buildTopologyFromStationSequences,
   parseCurrentLocation,
+  createStationNameResolver,
 } from '../learn';
-import type { ArrivalPoll, HopEvent, InferHopEventsResult, LineTopology } from '../learn';
+import type {
+  ArrivalPoll,
+  HopEvent,
+  InferHopEventsResult,
+  LineTopology,
+  StationNameResolver,
+} from '../learn';
 import {
   RUN_TIMES,
   RUN_TIMES_ATTRIBUTION,
@@ -1905,6 +1912,432 @@ describe('inferHopEvents — regression tests for review findings', () => {
     expect(b.events).toHaveLength(0);
     expect(a.rejections['ambiguous-id']).toBe(1);
     expect(b.rejections['ambiguous-id']).toBe(1);
+  });
+
+  test('emits no hop when the arrival timestamp itself carries contradictory locations, in either poll order', () => {
+    const topology = buildTopologyFromStationSequences();
+    const run = (approach: string, first: string, second: string, vehicleId: string): InferHopEventsResult =>
+      inferHopEvents(
+        [
+          { rows: [{ lineId: 'bakerloo', vehicleId, currentLocation: 'At Oxford Circus', timestamp: iso(T0) }] },
+          { rows: [{ lineId: 'bakerloo', vehicleId, currentLocation: approach, timestamp: iso(T0 + 30) }] },
+          { rows: [{ lineId: 'bakerloo', vehicleId, currentLocation: first, timestamp: iso(T0 + 60) }] },
+          { rows: [{ lineId: 'bakerloo', vehicleId, currentLocation: second, timestamp: iso(T0 + 60) }] },
+        ],
+        { topology },
+      );
+
+    for (const approach of ['Approaching Piccadilly Circus', 'Left Oxford Circus']) {
+      const results = [
+        run(approach, 'At Piccadilly Circus', "At Regent's Park", '423a'),
+        run(approach, "At Regent's Park", 'At Piccadilly Circus', '423b'),
+        inferHopEvents(
+          [
+            { rows: [{ lineId: 'bakerloo', vehicleId: '423c', currentLocation: 'At Oxford Circus', timestamp: iso(T0) }] },
+            { rows: [{ lineId: 'bakerloo', vehicleId: '423c', currentLocation: approach, timestamp: iso(T0 + 30) }] },
+            {
+              rows: [
+                { lineId: 'bakerloo', vehicleId: '423c', currentLocation: 'At Piccadilly Circus', timestamp: iso(T0 + 60) },
+                { lineId: 'bakerloo', vehicleId: '423c', currentLocation: "At Regent's Park", timestamp: iso(T0 + 60) },
+              ],
+            },
+          ],
+          { topology },
+        ),
+      ];
+      for (const res of results) {
+        expect(res.events).toHaveLength(0);
+        expect(res.rejections['ambiguous-id']).toBe(1);
+      }
+    }
+
+    // Conflicting route evidence at the arrival timestamp is rejected the same way.
+    for (const [first, second] of [
+      ['outbound', 'inbound'],
+      ['inbound', 'outbound'],
+    ] as const) {
+      const res = inferHopEvents(
+        [
+          { rows: [{ lineId: 'bakerloo', vehicleId: '423d', currentLocation: 'At Oxford Circus', direction: 'outbound', timestamp: iso(T0) }] },
+          { rows: [{ lineId: 'bakerloo', vehicleId: '423d', currentLocation: 'Approaching Piccadilly Circus', direction: 'outbound', timestamp: iso(T0 + 30) }] },
+          { rows: [{ lineId: 'bakerloo', vehicleId: '423d', currentLocation: 'At Piccadilly Circus', direction: first, timestamp: iso(T0 + 60) }] },
+          { rows: [{ lineId: 'bakerloo', vehicleId: '423d', currentLocation: 'At Piccadilly Circus', direction: second, timestamp: iso(T0 + 60) }] },
+        ],
+        { topology },
+      );
+      expect(res.events).toHaveLength(0);
+      expect(res.rejections['ambiguous-id']).toBe(1);
+    }
+
+    // Twenty such vehicles publish nothing.
+    const fleet = Array.from({ length: 20 }, (_, i) => `423v${i}`);
+    const fleetPoll = (location: string, t: number): ArrivalPoll => ({
+      rows: fleet.map((vehicleId) => ({ lineId: 'bakerloo', vehicleId, currentLocation: location, timestamp: iso(T0 + t) })),
+    });
+    const fleetRes = inferHopEvents(
+      [
+        fleetPoll('At Oxford Circus', 0),
+        fleetPoll('Approaching Piccadilly Circus', 30),
+        fleetPoll('At Piccadilly Circus', 60),
+        fleetPoll("At Regent's Park", 60),
+      ],
+      { topology },
+    );
+    expect(fleetRes.events).toHaveLength(0);
+    expect(fleetRes.rejections['ambiguous-id']).toBe(20);
+    expect(aggregateHopEvents(fleetRes.events, { minSamples: 20 }).lines).toEqual({});
+  });
+
+  test('reconciles arrival-only stop sets across polls with the same timestamp before judging disappearances', () => {
+    const topology = buildTopologyFromStationSequences();
+    const dlr = (
+      vehicleId: string,
+      naptanId: string,
+      eta: number | null,
+      t: number,
+    ): ArrivalPoll['rows'][number] => ({
+      lineId: 'dlr',
+      vehicleId,
+      naptanId,
+      expectedArrival: eta === null ? null : iso(T0 + eta),
+      timestamp: iso(T0 + t),
+    });
+    const signature = (res: InferHopEventsResult): string =>
+      JSON.stringify({ events: res.events.map((e) => ({ ...e, vehicleId: '' })), rejections: res.rejections });
+
+    const splitAt110 = (vehicleId: string, order: 'limehouse-first' | 'both-first' | 'single'): InferHopEventsResult => {
+      const limehouse = { rows: [dlr(vehicleId, '940GZZDLLIM', 210, 110)] };
+      const both = { rows: [dlr(vehicleId, '940GZZDLLIM', 210, 110), dlr(vehicleId, '940GZZDLSHA', 100, 110)] };
+      const middle: ArrivalPoll[] =
+        order === 'single'
+          ? [{ rows: [...limehouse.rows, ...both.rows] }]
+          : order === 'limehouse-first'
+            ? [limehouse, both]
+            : [both, limehouse];
+      return inferHopEvents(
+        [
+          { rows: [dlr(vehicleId, '940GZZDLBNK', 15, 0)] },
+          { rows: [dlr(vehicleId, '940GZZDLSHA', 100, 30)] },
+          ...middle,
+          { rows: [dlr(vehicleId, '940GZZDLLIM', 210, 140), dlr(vehicleId, '940GZZDLSHA', 150, 140)] },
+        ],
+        { topology },
+      );
+    };
+    const splitResults = [
+      splitAt110('424a', 'limehouse-first'),
+      splitAt110('424b', 'both-first'),
+      splitAt110('424c', 'single'),
+    ];
+    for (const res of splitResults) {
+      expect(res.events).toHaveLength(0);
+      expect(signature(res)).toBe(signature(splitResults[0]));
+    }
+
+    const equalEtaSplit = (vehicleId: string, order: 'bank-first' | 'shadwell-first' | 'single'): InferHopEventsResult => {
+      const bank = { rows: [dlr(vehicleId, '940GZZDLBNK', 15, 0)] };
+      const shadwell = { rows: [dlr(vehicleId, '940GZZDLSHA', 15, 0)] };
+      const start: ArrivalPoll[] =
+        order === 'single'
+          ? [{ rows: [...bank.rows, ...shadwell.rows] }]
+          : order === 'bank-first'
+            ? [bank, shadwell]
+            : [shadwell, bank];
+      return inferHopEvents(
+        [
+          ...start,
+          { rows: [dlr(vehicleId, '940GZZDLLIM', 95, 30)] },
+          { rows: [dlr(vehicleId, '940GZZDLWFE', 210, 100)] },
+        ],
+        { topology },
+      );
+    };
+    const equalResults = [
+      equalEtaSplit('425a', 'bank-first'),
+      equalEtaSplit('425b', 'shadwell-first'),
+      equalEtaSplit('425c', 'single'),
+    ];
+    for (const res of equalResults) {
+      expect(res.events).toHaveLength(0);
+      expect(res.rejections['ambiguous-id']).toBe(1);
+      expect(signature(res)).toBe(signature(equalResults[0]));
+    }
+
+    const nullEtaRepeat = (vehicleId: string, order: 'eta-first' | 'null-first' | 'single'): InferHopEventsResult => {
+      const withEta = { rows: [dlr(vehicleId, '940GZZDLBNK', 15, 0), dlr(vehicleId, '940GZZDLSHA', 100, 0)] };
+      const withNull = { rows: [dlr(vehicleId, '940GZZDLBNK', null, 0)] };
+      const start: ArrivalPoll[] =
+        order === 'single'
+          ? [{ rows: [...withEta.rows, ...withNull.rows] }]
+          : order === 'eta-first'
+            ? [withEta, withNull]
+            : [withNull, withEta];
+      return inferHopEvents(
+        [
+          ...start,
+          { rows: [dlr(vehicleId, '940GZZDLSHA', 100, 30)] },
+          { rows: [dlr(vehicleId, '940GZZDLLIM', 210, 110)] },
+        ],
+        { topology },
+      );
+    };
+    const nullResults = [
+      nullEtaRepeat('426a', 'eta-first'),
+      nullEtaRepeat('426b', 'null-first'),
+      nullEtaRepeat('426c', 'single'),
+    ];
+    for (const res of nullResults) {
+      expect(res.events).toHaveLength(0);
+      expect(res.rejections['ambiguous-id']).toBe(1);
+      expect(signature(res)).toBe(signature(nullResults[0]));
+    }
+  });
+
+  test('keeps route evidence from equally fresh unresolved arrival-only predictions', () => {
+    const topology = makeTestTopology();
+    const row = (
+      vehicleId: string,
+      naptanId: string,
+      eta: number,
+      t: number,
+      extra: Record<string, string> = {},
+    ): ArrivalPoll['rows'][number] => ({
+      lineId: 'dlr',
+      vehicleId,
+      naptanId,
+      expectedArrival: iso(T0 + eta),
+      timestamp: iso(T0 + t),
+      ...extra,
+    });
+
+    const run = (
+      vehicleId: string,
+      route: Record<string, string>,
+      conflicting: Record<string, string>,
+      reverse: boolean,
+      split: boolean,
+      unknownRead: number,
+    ): InferHopEventsResult => {
+      const shadwell = row(vehicleId, '940GZZDLSHA', 75, 30, { ...route, read: iso(T0 + 30) });
+      const unknown = row(vehicleId, '940GZZUNKNOWN', 150, 30, { ...conflicting, read: iso(T0 + unknownRead) });
+      const middle: ArrivalPoll[] = split
+        ? reverse
+          ? [{ rows: [unknown] }, { rows: [shadwell] }]
+          : [{ rows: [shadwell] }, { rows: [unknown] }]
+        : [{ rows: reverse ? [unknown, shadwell] : [shadwell, unknown] }];
+      return inferHopEvents(
+        [
+          { rows: [row(vehicleId, '940GZZDLBNK', 15, 0, route)] },
+          ...middle,
+          { rows: [row(vehicleId, '940GZZDLLIM', 210, 90, route)] },
+        ],
+        { topology },
+      );
+    };
+
+    for (const [route, conflicting] of [
+      [{ direction: 'outbound' }, { direction: 'inbound' }],
+      [{ destinationNaptanId: '940GZZDLLIM' }, { destinationNaptanId: '940GZZDLBNK' }],
+    ] as const) {
+      for (const split of [false, true]) {
+        for (const reverse of [false, true]) {
+          const res = run('427', route, conflicting, reverse, split, 30);
+          expect(res.events).toHaveLength(0);
+          expect(res.rejections['ambiguous-id']).toBe(1);
+          expect(res.rejections['unresolved-station']).toBe(1);
+        }
+      }
+    }
+
+    // A strictly older unresolved duplicate is stale and must not poison the hop.
+    for (const reverse of [false, true]) {
+      const res = run('428', { direction: 'outbound' }, { direction: 'inbound' }, reverse, false, 10);
+      expect(res.events).toHaveLength(1);
+      expect(res.events[0]).toMatchObject({ from: '940GZZDLBNK', to: '940GZZDLSHA', runSec: 60 });
+      expect(res.rejections['ambiguous-id']).toBe(0);
+    }
+  });
+
+  test('does not resolve a full name of another station through prefix matching', () => {
+    const topology = buildTopologyFromStationSequences();
+    const resolverFor = (lineId: string): StationNameResolver => {
+      const line = topology.get(lineId);
+      expect(line).toBeDefined();
+      return createStationNameResolver(line!);
+    };
+
+    const circle = resolverFor('circle');
+    expect(circle.resolve('Aldgate')).toBe('940GZZLUALD');
+    expect(circle.resolve('Aldgate East')).toBeNull();
+    expect(circle.resolve('Euston Square')).toBe('940GZZLUESQ');
+    expect(circle.resolve('Euston')).toBeNull();
+    expect(circle.resolve('Edgware Road')).toBe('940GZZLUERC');
+    expect(circle.resolve('Edgware')).toBeNull();
+
+    const district = resolverFor('district');
+    expect(district.resolve('Aldgate East')).toBe('940GZZLUADE');
+    expect(district.resolve('Aldgate')).toBeNull();
+    expect(district.resolve('Barking')).toBe('940GZZLUBKG');
+    expect(district.resolve('Barkingside')).toBeNull();
+
+    const central = resolverFor('central');
+    expect(central.resolve('Barkingside')).toBe('940GZZLUBKE');
+    expect(central.resolve('Barking')).toBeNull();
+
+    const northern = resolverFor('northern');
+    expect(northern.resolve('Euston')).toBe('940GZZLUEUS');
+    expect(northern.resolve('Euston Square')).toBeNull();
+    expect(northern.resolve('Edgware')).toBe('940GZZLUEGW');
+    expect(northern.resolve('Edgware Road')).toBeNull();
+
+    // Legitimate abbreviations that are not another station's full name still resolve.
+    const bakerloo = resolverFor('bakerloo');
+    expect(bakerloo.resolve('Oxford')).toBe('940GZZLUOXC');
+    expect(bakerloo.resolve('Piccadilly')).toBe('940GZZLUPCC');
+    expect(bakerloo.resolve("Regent's")).toBe('940GZZLURGP');
+    expect(bakerloo.resolve('Edgware Road')).toBe('940GZZLUERB');
+
+    const runCircle = (vehicleId: string, locations: readonly string[]): InferHopEventsResult =>
+      inferHopEvents(
+        locations.map((currentLocation, i) => ({
+          rows: [{ lineId: 'circle', vehicleId, currentLocation, timestamp: iso(T0 + 30 * i) }],
+        })),
+        { topology },
+      );
+
+    const fabricatedRun = runCircle('429a', ['At Liverpool Street', 'Approaching Aldgate East', 'At Aldgate East']);
+    expect(fabricatedRun.events).toHaveLength(0);
+    expect(fabricatedRun.rejections['unresolved-station']).toBeGreaterThan(0);
+
+    const fabricatedDwell = runCircle('429b', [
+      'Approaching Aldgate East',
+      'At Aldgate',
+      'Left Aldgate',
+      'At Tower Hill',
+    ]);
+    // The genuine Aldgate -> Tower Hill run remains, but the unresolved approach
+    // to Aldgate East no longer supplies arrival evidence for a dwell at Aldgate.
+    expect(fabricatedDwell.events.every((e) => e.dwellSec === undefined)).toBe(true);
+    expect(fabricatedDwell.rejections['unresolved-station']).toBe(1);
+  });
+
+  test('checks repeated-timestamp direction and destination conflicts independently', () => {
+    const topology = buildTopologyFromStationSequences();
+    const bakerloo = (
+      vehicleId: string,
+      currentLocation: string,
+      t: number,
+      extra: Record<string, string> = {},
+    ): ArrivalPoll['rows'][number] => ({
+      lineId: 'bakerloo',
+      vehicleId,
+      currentLocation,
+      timestamp: iso(T0 + t),
+      ...extra,
+    });
+
+    for (const field of ['direction', 'destinationNaptanId'] as const) {
+      const [a, b] = field === 'direction' ? ['outbound', 'inbound'] : ['940GZZLUEAC', '940GZZLUHAW'];
+      for (const reverse of [false, true]) {
+        const first = bakerloo('430', 'Left Oxford Circus', 30, { [field]: reverse ? b : a });
+        const second = bakerloo('430', 'Left Oxford Circus', 30, { [field]: reverse ? a : b });
+        const res = inferHopEvents(
+          [
+            { rows: [bakerloo('430', 'At Oxford Circus', 0, { [field]: a })] },
+            { rows: [first] },
+            { rows: [second] },
+            { rows: [bakerloo('430', 'At Piccadilly Circus', 60, { [field]: a })] },
+          ],
+          { topology },
+        );
+        expect(res.events).toHaveLength(0);
+        expect(res.rejections['ambiguous-id']).toBe(1);
+      }
+
+      // Route metadata missing from the first poll and supplied, conflicting, by the second.
+      for (const reverse of [false, true]) {
+        const bare = bakerloo('431', 'Left Oxford Circus', 30);
+        const supplied = bakerloo('431', 'Left Oxford Circus', 30, { [field]: b });
+        const res = inferHopEvents(
+          [
+            { rows: [bakerloo('431', 'At Oxford Circus', 0, { [field]: a })] },
+            { rows: [reverse ? supplied : bare] },
+            { rows: [reverse ? bare : supplied] },
+            { rows: [bakerloo('431', 'At Piccadilly Circus', 60, { [field]: a })] },
+          ],
+          { topology },
+        );
+        expect(res.events).toHaveLength(0);
+        expect(res.rejections['ambiguous-id'] + res.rejections['route-change']).toBeGreaterThan(0);
+      }
+    }
+
+    const dlr = (
+      vehicleId: string,
+      naptanId: string,
+      eta: number,
+      t: number,
+      extra: Record<string, string> = {},
+    ): ArrivalPoll['rows'][number] => ({
+      lineId: 'dlr',
+      vehicleId,
+      naptanId,
+      expectedArrival: iso(T0 + eta),
+      timestamp: iso(T0 + t),
+      ...extra,
+    });
+    for (const field of ['direction', 'destinationNaptanId'] as const) {
+      const [a, b] = field === 'direction' ? ['outbound', 'inbound'] : ['940GZZDLWFE', '940GZZDLBNK'];
+      for (const reverse of [false, true]) {
+        const bare = dlr('432', '940GZZDLBNK', 15, 0);
+        const supplied = dlr('432', '940GZZDLBNK', 15, 0, { [field]: b });
+        const conflicting = dlr('432', '940GZZDLSHA', 100, 0, { [field]: a });
+        const res = inferHopEvents(
+          [
+            { rows: reverse ? [supplied, bare, conflicting] : [bare, conflicting] },
+            ...(reverse ? [] : [{ rows: [supplied] }]),
+            { rows: [dlr('432', '940GZZDLSHA', 100, 30, { [field]: a })] },
+            { rows: [dlr('432', '940GZZDLLIM', 210, 110, { [field]: a })] },
+          ],
+          { topology },
+        );
+        expect(res.events).toHaveLength(0);
+        expect(res.rejections['ambiguous-id']).toBe(1);
+      }
+    }
+  });
+
+  test('supports dwell from valid departure and between evidence but not from a non-adjacent departure', () => {
+    const topology = buildTopologyFromStationSequences();
+    const run = (initialLocation: string, vehicleId: string): InferHopEventsResult =>
+      inferHopEvents(
+        [
+          { rows: [{ lineId: 'bakerloo', vehicleId, currentLocation: initialLocation, timestamp: iso(T0) }] },
+          { rows: [{ lineId: 'bakerloo', vehicleId, currentLocation: 'At Oxford Circus', timestamp: iso(T0 + 30) }] },
+          { rows: [{ lineId: 'bakerloo', vehicleId, currentLocation: 'Left Oxford Circus', timestamp: iso(T0 + 60) }] },
+          { rows: [{ lineId: 'bakerloo', vehicleId, currentLocation: 'At Piccadilly Circus', timestamp: iso(T0 + 90) }] },
+        ],
+        { topology },
+      );
+
+    for (const [initial, vehicleId] of [
+      ["Left Regent's Park", '433a'],
+      ["Between Regent's Park and Oxford Circus", '433b'],
+    ] as const) {
+      const res = run(initial, vehicleId);
+      expect(res.events).toHaveLength(1);
+      expect(res.events[0]).toMatchObject({
+        from: '940GZZLUOXC',
+        to: '940GZZLUPCC',
+        runSec: 30,
+        dwellSec: 30,
+      });
+    }
+
+    const nonAdjacent = run('Left Charing Cross', '433c');
+    expect(nonAdjacent.events).toHaveLength(1);
+    expect(nonAdjacent.events[0]).toMatchObject({ from: '940GZZLUOXC', to: '940GZZLUPCC', runSec: 30 });
+    expect(nonAdjacent.events[0].dwellSec).toBeUndefined();
   });
 });
 

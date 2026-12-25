@@ -115,26 +115,6 @@ const resetArrivalOnlyTransition = (state: ArrivalOnlyVehicleState): void => {
   state.lastArrival = null;
 };
 
-const sameResolvedLocation = (a: ResolvedLocationObs, b: ResolvedLocationObs): boolean => {
-  if (a.state !== b.state) return false;
-  if (a.state === 'at' && b.state === 'at') {
-    return a.stationId === b.stationId;
-  }
-  if (a.state === 'away' && b.state === 'away') {
-    if (a.phase !== b.phase) return false;
-    if (a.phase === 'between' && b.phase === 'between') {
-      if (a.pairs.length !== b.pairs.length) return false;
-      return a.pairs.every(
-        ([a0, a1], idx) => b.pairs[idx][0] === a0 && b.pairs[idx][1] === a1,
-      );
-    }
-    if (a.phase !== 'between' && b.phase !== 'between') {
-      return a.stationId === b.stationId;
-    }
-  }
-  return false;
-};
-
 const canAwaySupportArrivalAt = (
   away: AwayObservation,
   stationId: string,
@@ -299,6 +279,17 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     if (t > maxTs) maxTs = t;
   };
 
+  /** Rows of one vehicle that share a source timestamp, gathered across polls until that timestamp advances. */
+  interface PendingTimestampGroup {
+    t: number;
+    lineId: string;
+    vehicleId: string;
+    rows: ArrivalRow[];
+  }
+
+  const pendingLocation = new Map<string, PendingTimestampGroup>();
+  const pendingArrivalOnly = new Map<string, PendingTimestampGroup>();
+
   const processLocationVehicle = (
     key: string,
     lineId: string,
@@ -408,69 +399,11 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
 
     const t = sourceTs ?? pollFallbackTs;
     if (t === null) return;
-    if (pollFallbackTs === null) {
-      recordTimestamp(t);
-    }
-
     if (state.prevTs !== null) {
       if (t < state.prevTs) {
         rejections['backwards-timestamp'] += 1;
         resetLocationTransition(state);
         state.prevTs = t;
-        return;
-      }
-      if (t === state.prevTs) {
-        if (state.prevObs === null) {
-          return;
-        }
-        const resolvedSameTs = resolveLocationObs(
-          locationText,
-          hasAtPlatformRow,
-          atPlatformNaptanId,
-          resolver,
-        );
-        if (!resolvedSameTs.ok) {
-          rejections[resolvedSameTs.reason] += 1;
-          resetLocationTransition(state);
-          return;
-        }
-        const dirConflict =
-          direction !== null &&
-          state.prevObs.direction !== null &&
-          direction !== state.prevObs.direction;
-        const destConflict =
-          destinationId !== null &&
-          state.prevObs.destinationId !== null &&
-          destinationId !== state.prevObs.destinationId;
-        if (
-          dirConflict ||
-          destConflict ||
-          !sameResolvedLocation(state.prevObs.loc, resolvedSameTs.obs)
-        ) {
-          rejections['ambiguous-id'] += 1;
-          resetLocationTransition(state);
-          return;
-        }
-        const sameTsDirChanged =
-          direction !== null && state.direction !== null && direction !== state.direction;
-        const sameTsDestChanged =
-          destinationId !== null &&
-          state.destinationId !== null &&
-          destinationId !== state.destinationId;
-        if (sameTsDirChanged || sameTsDestChanged) {
-          if (state.lastAt !== null || state.dep !== null) {
-            rejections['route-change'] += 1;
-          }
-          resetLocationTransition(state);
-        }
-        if (direction !== null) {
-          state.direction = direction;
-          if (state.prevObs !== null) state.prevObs.direction = direction;
-        }
-        if (destinationId !== null) {
-          state.destinationId = destinationId;
-          if (state.prevObs !== null) state.prevObs.destinationId = destinationId;
-        }
         return;
       }
       if (t - state.prevTs > maxGapSec) {
@@ -690,11 +623,13 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
 
     const seenStops = new Set<string>();
     const rowsByStop = new Map<string, ArrivalRow[]>();
+    const unresolvedRows: ArrivalRow[] = [];
 
     for (const row of rows) {
       const stopId = normField(row.naptanId);
       if (!stopId || !topo.stations.has(stopId)) {
         rejections['unresolved-station'] += 1;
+        unresolvedRows.push(row);
         continue;
       }
 
@@ -757,63 +692,57 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
       }
     }
 
-    const t = sourceTs ?? pollFallbackTs;
-    if (t === null) return;
-    if (pollFallbackTs === null) {
-      recordTimestamp(t);
+    // An unresolved station is still a prediction for this vehicle. When it is
+    // not strictly older than the newest readable row, its direction and
+    // destination take part in the route consistency checks. Stale unresolved
+    // duplicates are ignored, as stale resolved duplicates are.
+    if (unresolvedRows.length > 0) {
+      let newestRead = Number.NEGATIVE_INFINITY;
+      let allReadable = true;
+      for (const row of rows) {
+        const read = rowReadSec(row);
+        if (read === null) {
+          allReadable = false;
+          break;
+        }
+        if (read > newestRead) newestRead = read;
+      }
+      for (const row of unresolvedRows) {
+        if (allReadable) {
+          const read = rowReadSec(row);
+          if (read !== null && read < newestRead) continue;
+        }
+        const dir = normField(row.direction);
+        if (dir) {
+          if (direction === null) {
+            direction = dir;
+          } else if (dir !== direction) {
+            rejections['ambiguous-id'] += 1;
+            resetArrivalOnlyTransition(state);
+            return;
+          }
+        }
+        const dest = normField(row.destinationNaptanId);
+        if (dest) {
+          if (destinationId === null) {
+            destinationId = dest;
+          } else if (dest !== destinationId) {
+            rejections['ambiguous-id'] += 1;
+            resetArrivalOnlyTransition(state);
+            return;
+          }
+        }
+      }
     }
 
+    const t = sourceTs ?? pollFallbackTs;
+    if (t === null) return;
     const prevTs = state.prevTs;
     if (prevTs !== null) {
       if (t < prevTs) {
         rejections['backwards-timestamp'] += 1;
         resetArrivalOnlyTransition(state);
         state.prevTs = t;
-        return;
-      }
-      if (t === prevTs) {
-        if (!state.prevObsValid) {
-          return;
-        }
-        const dirConflict =
-          direction !== null && state.prevDirection !== null && direction !== state.prevDirection;
-        const destConflict =
-          destinationId !== null &&
-          state.prevDestinationId !== null &&
-          destinationId !== state.prevDestinationId;
-        let etaConflict = false;
-        for (const [stopId, expSec] of currentStops.entries()) {
-          const prevExp = state.prevStops.get(stopId);
-          if (prevExp !== undefined && prevExp !== expSec) {
-            etaConflict = true;
-            break;
-          }
-        }
-        if (dirConflict || destConflict || etaConflict) {
-          rejections['ambiguous-id'] += 1;
-          resetArrivalOnlyTransition(state);
-          return;
-        }
-        const sameTsDirChanged =
-          direction !== null && state.direction !== null && direction !== state.direction;
-        const sameTsDestChanged =
-          destinationId !== null &&
-          state.destinationId !== null &&
-          destinationId !== state.destinationId;
-        if (sameTsDirChanged || sameTsDestChanged) {
-          if (state.prevStops.size > 0 || state.lastArrival !== null) {
-            rejections['route-change'] += 1;
-          }
-          resetArrivalOnlyTransition(state);
-        }
-        if (direction !== null) {
-          state.direction = direction;
-          if (state.prevObsValid) state.prevDirection = direction;
-        }
-        if (destinationId !== null) {
-          state.destinationId = destinationId;
-          if (state.prevObsValid) state.prevDestinationId = destinationId;
-        }
         return;
       }
       if (t - prevTs > maxGapSec) {
@@ -900,6 +829,196 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     state.prevStops = currentStops;
   };
 
+
+  const locationBatchTimestamp = (
+    rows: ArrivalRow[],
+    pollFallbackTs: number | null,
+  ): number | null => {
+    let sourceTs: number | null = null;
+    for (const row of freshestRows(rows)) {
+      const rowTs = parseIsoSec(row.timestamp);
+      if (rowTs !== null && (sourceTs === null || rowTs > sourceTs)) {
+        sourceTs = rowTs;
+      }
+    }
+    return sourceTs ?? pollFallbackTs;
+  };
+
+  const arrivalOnlyBatchTimestamp = (
+    lineId: string,
+    rows: ArrivalRow[],
+    pollFallbackTs: number | null,
+  ): number | null => {
+    const topo = topologyMap.get(lineId);
+    if (!topo) return null;
+    const rowsByStop = new Map<string, ArrivalRow[]>();
+    for (const row of rows) {
+      const stopId = normField(row.naptanId);
+      if (!stopId || !topo.stations.has(stopId)) continue;
+      let stopRows = rowsByStop.get(stopId);
+      if (!stopRows) {
+        stopRows = [];
+        rowsByStop.set(stopId, stopRows);
+      }
+      stopRows.push(row);
+    }
+    let sourceTs: number | null = null;
+    for (const stopRows of rowsByStop.values()) {
+      for (const row of freshestRows(stopRows)) {
+        const rowTs = parseIsoSec(row.timestamp);
+        if (rowTs !== null && (sourceTs === null || rowTs > sourceTs)) {
+          sourceTs = rowTs;
+        }
+      }
+    }
+    if (sourceTs === null && rowsByStop.size === 0) {
+      // A poll holding only unresolved stations still carries its own timestamp.
+      for (const row of rows) {
+        const rowTs = parseIsoSec(row.timestamp);
+        if (rowTs !== null && (sourceTs === null || rowTs > sourceTs)) {
+          sourceTs = rowTs;
+        }
+      }
+    }
+    return sourceTs ?? pollFallbackTs;
+  };
+
+  const ingestLocationVehicle = (
+    key: string,
+    lineId: string,
+    vehicleId: string,
+    rows: ArrivalRow[],
+    pollFallbackTs: number | null,
+  ): void => {
+    if (!topologyMap.get(lineId) || !getResolver(lineId)) return;
+
+    let state = locStates.get(key);
+    if (!state) {
+      state = {
+        prevTs: null,
+        prevObs: null,
+        direction: null,
+        destinationId: null,
+        lastAt: null,
+        arrivedAt: null,
+        dep: null,
+        lastAway: null,
+      };
+      locStates.set(key, state);
+    }
+
+    const t = locationBatchTimestamp(rows, pollFallbackTs);
+    if (t === null) {
+      // Without a timestamp the rows cannot join a group, but within-poll
+      // contradictions are still checked and counted, after the open group.
+      const open = pendingLocation.get(key);
+      if (open) {
+        pendingLocation.delete(key);
+        processLocationVehicle(key, open.lineId, open.vehicleId, open.rows, open.t);
+      }
+      processLocationVehicle(key, lineId, vehicleId, rows, null);
+      return;
+    }
+    if (pollFallbackTs === null) recordTimestamp(t);
+
+    const pending = pendingLocation.get(key);
+    if (pending && t === pending.t) {
+      pending.rows.push(...rows);
+      return;
+    }
+    if (pending && t > pending.t) {
+      pendingLocation.delete(key);
+      processLocationVehicle(key, pending.lineId, pending.vehicleId, pending.rows, pending.t);
+    } else if (pending && t < pending.t) {
+      pendingLocation.delete(key);
+      processLocationVehicle(key, pending.lineId, pending.vehicleId, pending.rows, pending.t);
+      rejections['backwards-timestamp'] += 1;
+      resetLocationTransition(state);
+      state.prevTs = t;
+      return;
+    }
+
+    if (state.prevTs !== null && t < state.prevTs) {
+      rejections['backwards-timestamp'] += 1;
+      resetLocationTransition(state);
+      state.prevTs = t;
+      return;
+    }
+    // A backwards timestamp discards its observation and leaves no previous
+    // observation, so repeats of that discarded timestamp stay ignored.
+    if (state.prevTs !== null && t === state.prevTs && state.prevObs === null) {
+      return;
+    }
+
+    pendingLocation.set(key, { t, lineId, vehicleId, rows: [...rows] });
+  };
+
+  const ingestArrivalOnlyVehicle = (
+    key: string,
+    lineId: string,
+    vehicleId: string,
+    rows: ArrivalRow[],
+    pollFallbackTs: number | null,
+  ): void => {
+    if (!topologyMap.get(lineId)) return;
+
+    let state = arrStates.get(key);
+    if (!state) {
+      state = {
+        prevTs: null,
+        prevObsValid: false,
+        prevDirection: null,
+        prevDestinationId: null,
+        direction: null,
+        destinationId: null,
+        prevStops: new Map(),
+        lastArrival: null,
+      };
+      arrStates.set(key, state);
+    }
+
+    const t = arrivalOnlyBatchTimestamp(lineId, rows, pollFallbackTs);
+    if (t === null) {
+      const open = pendingArrivalOnly.get(key);
+      if (open) {
+        pendingArrivalOnly.delete(key);
+        processArrivalOnlyVehicle(key, open.lineId, open.vehicleId, open.rows, open.t);
+      }
+      processArrivalOnlyVehicle(key, lineId, vehicleId, rows, null);
+      return;
+    }
+    if (pollFallbackTs === null) recordTimestamp(t);
+
+    const pending = pendingArrivalOnly.get(key);
+    if (pending && t === pending.t) {
+      pending.rows.push(...rows);
+      return;
+    }
+    if (pending && t > pending.t) {
+      pendingArrivalOnly.delete(key);
+      processArrivalOnlyVehicle(key, pending.lineId, pending.vehicleId, pending.rows, pending.t);
+    } else if (pending && t < pending.t) {
+      pendingArrivalOnly.delete(key);
+      processArrivalOnlyVehicle(key, pending.lineId, pending.vehicleId, pending.rows, pending.t);
+      rejections['backwards-timestamp'] += 1;
+      resetArrivalOnlyTransition(state);
+      state.prevTs = t;
+      return;
+    }
+
+    if (state.prevTs !== null && t < state.prevTs) {
+      rejections['backwards-timestamp'] += 1;
+      resetArrivalOnlyTransition(state);
+      state.prevTs = t;
+      return;
+    }
+    if (state.prevTs !== null && t === state.prevTs && !state.prevObsValid) {
+      return;
+    }
+
+    pendingArrivalOnly.set(key, { t, lineId, vehicleId, rows: [...rows] });
+  };
+
   return {
     pushPoll(poll: ArrivalPoll): void {
       pollsProcessed += 1;
@@ -935,14 +1054,22 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
       for (const [key, bucket] of grouped.entries()) {
         observedVehicles.add(key);
         if (arrivalOnlyLines.has(bucket.lineId)) {
-          processArrivalOnlyVehicle(key, bucket.lineId, bucket.vehicleId, bucket.rows, pollFallbackTs);
+          ingestArrivalOnlyVehicle(key, bucket.lineId, bucket.vehicleId, bucket.rows, pollFallbackTs);
         } else {
-          processLocationVehicle(key, bucket.lineId, bucket.vehicleId, bucket.rows, pollFallbackTs);
+          ingestLocationVehicle(key, bucket.lineId, bucket.vehicleId, bucket.rows, pollFallbackTs);
         }
       }
     },
 
     finish(): InferHopEventsResult {
+      for (const [key, pending] of pendingLocation.entries()) {
+        processLocationVehicle(key, pending.lineId, pending.vehicleId, pending.rows, pending.t);
+      }
+      pendingLocation.clear();
+      for (const [key, pending] of pendingArrivalOnly.entries()) {
+        processArrivalOnlyVehicle(key, pending.lineId, pending.vehicleId, pending.rows, pending.t);
+      }
+      pendingArrivalOnly.clear();
       return {
         events,
         rejections,

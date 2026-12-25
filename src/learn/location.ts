@@ -1,3 +1,4 @@
+import { LINE_STATION_SEQUENCES } from '../generated/meta/StationSequence';
 import type { LineTopology } from './types';
 
 /** Parsed state of a TfL `currentLocation` string. */
@@ -76,6 +77,40 @@ const LOCATION_NAME_ALIASES: ReadonlyMap<string, string> = new Map([
   ['heathrowterminal123', 'heathrowterminals2and3'],
 ]);
 
+/**
+ * Parenthetical line qualifiers that distinguish same-named stations, such as
+ * "Edgware Road (Bakerloo)". Dropping them yields the name used in location strings.
+ */
+const LINE_QUALIFIER_RE = /\s*\((?:[^)]*\bline\b|bakerloo|central|london)\)/gi;
+
+/** Station name without its line qualifier, e.g. "Edgware Road" or "Paddington". */
+const withoutLineQualifier = (name: string): string =>
+  name.replace(LINE_QUALIFIER_RE, '').replace(/[-\s]+underground$/i, '');
+
+let cachedKnownStationNames: Set<string> | null = null;
+
+/**
+ * Normalised names of every station in the bundled catalogue, across all lines,
+ * including names without their line qualifier ("edgwareroad").
+ */
+const knownStationNames = (): Set<string> => {
+  if (cachedKnownStationNames) return cachedKnownStationNames;
+  const names = new Set<string>();
+  for (const seq of Object.values(LINE_STATION_SEQUENCES)) {
+    for (const station of seq.stations) {
+      names.add(normalizeStationName(station.name));
+      names.add(normalizeStationName(withoutLineQualifier(station.name)));
+    }
+  }
+  for (const [alias, target] of LOCATION_NAME_ALIASES.entries()) {
+    names.add(alias);
+    names.add(target);
+  }
+  names.delete('');
+  cachedKnownStationNames = names;
+  return names;
+};
+
 /** Pre-indexed normalised station lookup for a single line. */
 export interface StationNameResolver {
   resolve(stationText: string): string | null;
@@ -102,6 +137,18 @@ export const createStationNameResolver = (topology: LineTopology): StationNameRe
     entries.push({ norm, id });
   }
 
+  // Location strings drop line qualifiers ("Edgware Road" for "Edgware Road
+  // (Bakerloo)", "Shepherd's Bush" for "Shepherd's Bush (Central)"), so index
+  // the unqualified name too unless another station on this line already owns it.
+  for (const [id, name] of topology.stations.entries()) {
+    const unqualified = withoutLineQualifier(name);
+    if (unqualified === name) continue;
+    const norm = normalizeStationName(unqualified);
+    if (norm.length < 3 || exact.has(norm)) continue;
+    exact.set(norm, id);
+    entries.push({ norm, id });
+  }
+
   return {
     resolve(stationText: string): string | null {
       const rawNorm = normalizeStationName(stationText);
@@ -111,6 +158,11 @@ export const createStationNameResolver = (topology: LineTopology): StationNameRe
       if (exact.has(norm)) {
         return exact.get(norm) ?? null;
       }
+
+      // A full name of a different station elsewhere in the catalogue must not
+      // be reinterpreted as a prefix match on this line ("Aldgate East" is not
+      // Aldgate, "Edgware Road" is not Edgware).
+      if (knownStationNames().has(norm)) return null;
 
       const matches = new Set<string>();
       for (const entry of entries) {
