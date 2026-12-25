@@ -10,6 +10,7 @@ import {
   inferHopEvents,
   buildTopologyFromStationSequences,
   parseCurrentLocation,
+  createHopInferer,
   createStationNameResolver,
 } from '../learn';
 import type {
@@ -2710,6 +2711,485 @@ describe('inferHopEvents — regression tests for review findings', () => {
     );
     expect(arrReplay.events).toHaveLength(0);
     expect(arrReplay.rejections['backwards-timestamp']).toBe(1);
+  });
+
+  test('reconciles overlapping mixed-timestamp polls identically in every order (location and arrival-only)', () => {
+    const topology = buildTopologyFromStationSequences();
+
+    // Location mode: Poll A (t=60,61 PCC) and Poll B (t=60,62 RGP), all read=62.
+    const headLoc: ArrivalPoll[] = [
+      { rows: [{ lineId: 'bakerloo', vehicleId: '460', currentLocation: 'At Oxford Circus', timestamp: iso(T0), read: iso(T0) }] },
+      { rows: [{ lineId: 'bakerloo', vehicleId: '460', currentLocation: 'Approaching Piccadilly Circus', timestamp: iso(T0 + 30), read: iso(T0 + 30) }] },
+    ];
+    const pcc60 = { lineId: 'bakerloo', vehicleId: '460', currentLocation: 'At Piccadilly Circus', timestamp: iso(T0 + 60), read: iso(T0 + 62) };
+    const pcc61 = { lineId: 'bakerloo', vehicleId: '460', currentLocation: 'At Piccadilly Circus', timestamp: iso(T0 + 61), read: iso(T0 + 62) };
+    const rgp60 = { lineId: 'bakerloo', vehicleId: '460', currentLocation: "At Regent's Park", timestamp: iso(T0 + 60), read: iso(T0 + 62) };
+    const rgp62 = { lineId: 'bakerloo', vehicleId: '460', currentLocation: "At Regent's Park", timestamp: iso(T0 + 62), read: iso(T0 + 62) };
+    const app59 = { lineId: 'bakerloo', vehicleId: '460', currentLocation: 'Approaching Piccadilly Circus', timestamp: iso(T0 + 59), read: iso(T0 + 62) };
+
+    const locArrangements: ArrivalPoll[][] = [
+      [{ rows: [pcc60, pcc61] }, { rows: [rgp60, rgp62] }],
+      [{ rows: [pcc61, pcc60] }, { rows: [rgp62, rgp60] }],
+      [{ rows: [rgp60, rgp62] }, { rows: [pcc60, pcc61] }],
+      [{ rows: [rgp62, rgp60] }, { rows: [pcc61, pcc60] }],
+      [{ rows: [pcc60, pcc61, rgp60, rgp62] }],
+      [{ rows: [rgp62, pcc61, rgp60, pcc60] }],
+      // With older t=59 approach in Poll B
+      [{ rows: [pcc60, pcc61] }, { rows: [app59, rgp60, rgp62] }],
+      [{ rows: [app59, rgp60, rgp62] }, { rows: [pcc60, pcc61] }],
+      [{ rows: [app59, pcc60, pcc61, rgp60, rgp62] }],
+    ];
+    for (const tail of locArrangements) {
+      const res = inferHopEvents([...headLoc, ...tail], { topology });
+      expect(res.events).toHaveLength(0);
+    }
+
+    // Reverse order with "Left Oxford Circus" approach must also emit zero events.
+    const leftHead: ArrivalPoll[] = [
+      { rows: [{ lineId: 'bakerloo', vehicleId: '461', currentLocation: 'At Oxford Circus', timestamp: iso(T0) }] },
+      { rows: [{ lineId: 'bakerloo', vehicleId: '461', currentLocation: 'Left Oxford Circus', timestamp: iso(T0 + 30) }] },
+    ];
+    const lpcc60 = { lineId: 'bakerloo', vehicleId: '461', currentLocation: 'At Piccadilly Circus', timestamp: iso(T0 + 60), read: iso(T0 + 62) };
+    const lpcc61 = { lineId: 'bakerloo', vehicleId: '461', currentLocation: 'At Piccadilly Circus', timestamp: iso(T0 + 61), read: iso(T0 + 62) };
+    const lrgp60 = { lineId: 'bakerloo', vehicleId: '461', currentLocation: "At Regent's Park", timestamp: iso(T0 + 60), read: iso(T0 + 62) };
+    const lrgp62 = { lineId: 'bakerloo', vehicleId: '461', currentLocation: "At Regent's Park", timestamp: iso(T0 + 62), read: iso(T0 + 62) };
+    for (const tail of [
+      [{ rows: [lpcc60, lpcc61] }, { rows: [lrgp60, lrgp62] }],
+      [{ rows: [lrgp60, lrgp62] }, { rows: [lpcc60, lpcc61] }],
+      [{ rows: [lrgp60, lpcc61, lpcc60, lrgp62] }],
+    ]) {
+      const res = inferHopEvents([...leftHead, ...tail], { topology });
+      expect(res.events).toHaveLength(0);
+    }
+
+    // Arrival-only mode: overlapping mixed-timestamp polls A ([110,111]) and B ([110,112]).
+    const dlr = (
+      vehicleId: string,
+      naptanId: string,
+      eta: number,
+      t?: number,
+      extra?: Partial<ArrivalPoll['rows'][number]>,
+    ): ArrivalPoll['rows'][number] => ({
+      lineId: 'dlr',
+      vehicleId,
+      naptanId,
+      expectedArrival: iso(T0 + eta),
+      ...(t !== undefined ? { timestamp: iso(T0 + t) } : {}),
+      ...extra,
+    });
+    const dlrHead: ArrivalPoll[] = [
+      { rows: [dlr('462', '940GZZDLBNK', 15, 0)] },
+      { rows: [dlr('462', '940GZZDLSHA', 100, 30)] },
+    ];
+    const dlrTail: ArrivalPoll = {
+      rows: [dlr('462', '940GZZDLLIM', 210, 140), dlr('462', '940GZZDLSHA', 150, 140)],
+    };
+    const wfe110 = dlr('462', '940GZZDLWFE', 300, 110, { read: iso(T0 + 112) });
+    const lim111 = dlr('462', '940GZZDLLIM', 210, 111, { read: iso(T0 + 112) });
+    const sha110 = dlr('462', '940GZZDLSHA', 100, 110, { read: iso(T0 + 112) });
+    const lim112 = dlr('462', '940GZZDLLIM', 210, 112, { read: iso(T0 + 112) });
+    const can109 = dlr('462', '940GZZDLCAN', 400, 109, { read: iso(T0 + 112) });
+
+    for (const mid of [
+      [{ rows: [wfe110, lim111] }, { rows: [sha110, lim112] }],
+      [{ rows: [sha110, lim112] }, { rows: [wfe110, lim111] }],
+      [{ rows: [wfe110, lim111, sha110, lim112] }],
+      [{ rows: [wfe110, lim111] }, { rows: [can109, sha110, lim112] }],
+      [{ rows: [can109, sha110, lim112] }, { rows: [wfe110, lim111] }],
+      [{ rows: [can109, wfe110, lim111, sha110, lim112] }],
+    ]) {
+      const res = inferHopEvents([...dlrHead, ...mid, dlrTail], { topology });
+      expect(res.events).toHaveLength(0);
+    }
+
+    // Arrival-only unresolved-route variant (conflicting unknown stop at t=110 in Poll B).
+    const unkConflict = dlr('463', '940GZZUNKNOWN', 100, 110, { direction: 'inbound', read: iso(T0 + 112) });
+    const wfe110b = dlr('463', '940GZZDLWFE', 300, 110, { direction: 'outbound', read: iso(T0 + 112) });
+    const lim111b = dlr('463', '940GZZDLLIM', 210, 111, { direction: 'outbound', read: iso(T0 + 112) });
+    const lim112b = dlr('463', '940GZZDLLIM', 210, 112, { direction: 'outbound', read: iso(T0 + 112) });
+    for (const mid of [
+      [{ rows: [wfe110b, lim111b] }, { rows: [unkConflict, lim112b] }],
+      [{ rows: [unkConflict, lim112b] }, { rows: [wfe110b, lim111b] }],
+    ]) {
+      const res = inferHopEvents(
+        [
+          { rows: [dlr('463', '940GZZDLBNK', 15, 0, { direction: 'outbound' })] },
+          { rows: [dlr('463', '940GZZDLSHA', 100, 30, { direction: 'outbound' })] },
+          ...mid,
+          { rows: [dlr('463', '940GZZDLLIM', 210, 140, { direction: 'outbound' })] },
+        ],
+        { topology },
+      );
+      expect(res.events).toHaveLength(0);
+    }
+
+    // Arrival-only poll-fallback variant: Westferry fallback t=110 with explicit t=109 Limehouse, then t=110 Shadwell.
+    for (const fallbackPoll of [
+      { timestamp: iso(T0 + 110), rows: [dlr('464', '940GZZDLWFE', 300), dlr('464', '940GZZDLLIM', 210, 109)] },
+      { receivedAt: (T0 + 110) * 1000, rows: [dlr('464', '940GZZDLWFE', 300), dlr('464', '940GZZDLLIM', 210, 109)] },
+    ]) {
+      const res = inferHopEvents(
+        [
+          { rows: [dlr('464', '940GZZDLBNK', 15, 0)] },
+          { rows: [dlr('464', '940GZZDLSHA', 100, 30)] },
+          fallbackPoll,
+          { rows: [dlr('464', '940GZZDLSHA', 100, 110)] },
+          { rows: [dlr('464', '940GZZDLLIM', 210, 140), dlr('464', '940GZZDLSHA', 150, 140)] },
+        ],
+        { topology },
+      );
+      expect(res.events).toHaveLength(0);
+    }
+  });
+
+  test('preserves monotonic timestamp watermark on backwards rows while keeping valid completed transitions', () => {
+    const topology = buildTopologyFromStationSequences();
+
+    // Repeated pending timestamp across backwards t=45 must remain ambiguous in both orders.
+    const pcc60: ArrivalPoll = { rows: [{ lineId: 'bakerloo', vehicleId: '470', currentLocation: 'At Piccadilly Circus', timestamp: iso(T0 + 60) }] };
+    const rgp60: ArrivalPoll = { rows: [{ lineId: 'bakerloo', vehicleId: '470', currentLocation: "At Regent's Park", timestamp: iso(T0 + 60) }] };
+    for (const [first60, second60] of [
+      [pcc60, rgp60],
+      [rgp60, pcc60],
+    ]) {
+      const res = inferHopEvents(
+        [
+          first60,
+          { rows: [{ lineId: 'bakerloo', vehicleId: '470', currentLocation: 'Approaching Piccadilly Circus', timestamp: iso(T0 + 45) }] },
+          second60,
+          { rows: [{ lineId: 'bakerloo', vehicleId: '470', currentLocation: 'Approaching Oxford Circus', timestamp: iso(T0 + 90) }] },
+          { rows: [{ lineId: 'bakerloo', vehicleId: '470', currentLocation: 'At Oxford Circus', timestamp: iso(T0 + 120) }] },
+        ],
+        { topology },
+      );
+      expect(res.events).toHaveLength(0);
+    }
+
+    // DLR competing Bank ETAs at t=0 separated by backwards t=-5 must reject in both orders.
+    const bnk15: ArrivalPoll = { rows: [{ lineId: 'dlr', vehicleId: '471', naptanId: '940GZZDLBNK', expectedArrival: iso(T0 + 15), timestamp: iso(T0) }] };
+    const bnk25: ArrivalPoll = { rows: [{ lineId: 'dlr', vehicleId: '471', naptanId: '940GZZDLBNK', expectedArrival: iso(T0 + 25), timestamp: iso(T0) }] };
+    for (const [first0, second0] of [
+      [bnk15, bnk25],
+      [bnk25, bnk15],
+    ]) {
+      const res = inferHopEvents(
+        [
+          first0,
+          { rows: [{ lineId: 'dlr', vehicleId: '471', naptanId: '940GZZDLBNK', expectedArrival: iso(T0 + 15), timestamp: iso(T0 - 5) }] },
+          second0,
+          { rows: [{ lineId: 'dlr', vehicleId: '471', naptanId: '940GZZDLSHA', expectedArrival: iso(T0 + 100), timestamp: iso(T0 + 30) }] },
+          { rows: [{ lineId: 'dlr', vehicleId: '471', naptanId: '940GZZDLLIM', expectedArrival: iso(T0 + 210), timestamp: iso(T0 + 110) }] },
+        ],
+        { topology },
+      );
+      expect(res.events).toHaveLength(0);
+    }
+
+    // Contradictory destination replay (both within-window and after watermark commits) must never emit both OXC->PCC and OXC->RGP.
+    const withinWindowReplay = inferHopEvents(
+      [
+        { rows: [{ lineId: 'bakerloo', vehicleId: '472', currentLocation: 'At Oxford Circus', timestamp: iso(T0) }] },
+        { rows: [{ lineId: 'bakerloo', vehicleId: '472', currentLocation: 'Approaching Piccadilly Circus', timestamp: iso(T0 + 30) }] },
+        { rows: [{ lineId: 'bakerloo', vehicleId: '472', currentLocation: 'At Piccadilly Circus', timestamp: iso(T0 + 60) }] },
+        { rows: [{ lineId: 'bakerloo', vehicleId: '472', currentLocation: 'At Piccadilly Circus', timestamp: iso(T0 + 61) }] },
+        { rows: [{ lineId: 'bakerloo', vehicleId: '472', currentLocation: 'At Oxford Circus', timestamp: iso(T0) }] },
+        { rows: [{ lineId: 'bakerloo', vehicleId: '472', currentLocation: 'At Oxford Circus', timestamp: iso(T0 + 1) }] },
+        { rows: [{ lineId: 'bakerloo', vehicleId: '472', currentLocation: 'Left Oxford Circus', timestamp: iso(T0 + 30) }] },
+        { rows: [{ lineId: 'bakerloo', vehicleId: '472', currentLocation: "At Regent's Park", timestamp: iso(T0 + 60) }] },
+      ],
+      { topology },
+    );
+    expect(withinWindowReplay.events).toHaveLength(0);
+
+    const postCommitReplay = inferHopEvents(
+      [
+        { rows: [{ lineId: 'bakerloo', vehicleId: '473', currentLocation: 'At Oxford Circus', timestamp: iso(T0) }] },
+        { rows: [{ lineId: 'bakerloo', vehicleId: '473', currentLocation: 'Approaching Piccadilly Circus', timestamp: iso(T0 + 30) }] },
+        { rows: [{ lineId: 'bakerloo', vehicleId: '473', currentLocation: 'At Piccadilly Circus', timestamp: iso(T0 + 60) }] },
+        { rows: [{ lineId: 'bakerloo', vehicleId: '473', currentLocation: 'At Piccadilly Circus', timestamp: iso(T0 + 200) }] },
+        { rows: [{ lineId: 'bakerloo', vehicleId: '473', currentLocation: 'At Oxford Circus', timestamp: iso(T0) }] },
+        { rows: [{ lineId: 'bakerloo', vehicleId: '473', currentLocation: 'At Oxford Circus', timestamp: iso(T0 + 1) }] },
+        { rows: [{ lineId: 'bakerloo', vehicleId: '473', currentLocation: 'Left Oxford Circus', timestamp: iso(T0 + 30) }] },
+        { rows: [{ lineId: 'bakerloo', vehicleId: '473', currentLocation: "At Regent's Park", timestamp: iso(T0 + 60) }] },
+      ],
+      { topology },
+    );
+    expect(postCommitReplay.events).toHaveLength(1);
+    expect(postCommitReplay.events[0]).toMatchObject({ from: '940GZZLUOXC', to: '940GZZLUPCC', runSec: 30 });
+
+    // Four valid cases that must NOT be over-discarded after a completed 0/30/60 transition:
+    const validBase: ArrivalPoll[] = [
+      { rows: [{ lineId: 'bakerloo', vehicleId: '474', currentLocation: 'At Oxford Circus', timestamp: iso(T0) }] },
+      { rows: [{ lineId: 'bakerloo', vehicleId: '474', currentLocation: 'Approaching Piccadilly Circus', timestamp: iso(T0 + 30) }] },
+      { rows: [{ lineId: 'bakerloo', vehicleId: '474', currentLocation: 'At Piccadilly Circus', timestamp: iso(T0 + 60) }] },
+    ];
+    // 1. Duplicate t=30 approach
+    const validDup30 = inferHopEvents(
+      [...validBase, { rows: [{ lineId: 'bakerloo', vehicleId: '474', currentLocation: 'Approaching Piccadilly Circus', timestamp: iso(T0 + 30) }] }],
+      { topology },
+    );
+    expect(validDup30.events).toHaveLength(1);
+    expect(validDup30.events[0]).toMatchObject({ from: '940GZZLUOXC', to: '940GZZLUPCC', runSec: 30 });
+
+    // 2. Backwards t=45 approach followed by repeated t=60 arrival
+    const validBack45 = inferHopEvents(
+      [
+        ...validBase,
+        { rows: [{ lineId: 'bakerloo', vehicleId: '474', currentLocation: 'Approaching Piccadilly Circus', timestamp: iso(T0 + 45) }] },
+        { rows: [{ lineId: 'bakerloo', vehicleId: '474', currentLocation: 'At Piccadilly Circus', timestamp: iso(T0 + 60) }] },
+      ],
+      { topology },
+    );
+    expect(validBack45.events).toHaveLength(1);
+    expect(validBack45.events[0]).toMatchObject({ from: '940GZZLUOXC', to: '940GZZLUPCC', runSec: 30 });
+
+    // 3. Mixed t=30,60,61 poll with consistent arrival evidence
+    const validMixed = inferHopEvents(
+      [
+        ...validBase,
+        {
+          rows: [
+            { lineId: 'bakerloo', vehicleId: '474', currentLocation: 'Approaching Piccadilly Circus', timestamp: iso(T0 + 30) },
+            { lineId: 'bakerloo', vehicleId: '474', currentLocation: 'At Piccadilly Circus', timestamp: iso(T0 + 60) },
+            { lineId: 'bakerloo', vehicleId: '474', currentLocation: 'At Piccadilly Circus', timestamp: iso(T0 + 61) },
+          ],
+        },
+      ],
+      { topology },
+    );
+    expect(validMixed.events).toHaveLength(1);
+    expect(validMixed.events[0]).toMatchObject({ from: '940GZZLUOXC', to: '940GZZLUPCC', runSec: 30 });
+
+    // 4. DLR backwards repeat of an earlier Shadwell observation
+    const validDlrRepeat = inferHopEvents(
+      [
+        { rows: [{ lineId: 'dlr', vehicleId: '475', naptanId: '940GZZDLBNK', expectedArrival: iso(T0 + 15), timestamp: iso(T0) }] },
+        { rows: [{ lineId: 'dlr', vehicleId: '475', naptanId: '940GZZDLSHA', expectedArrival: iso(T0 + 100), timestamp: iso(T0 + 30) }] },
+        { rows: [{ lineId: 'dlr', vehicleId: '475', naptanId: '940GZZDLLIM', expectedArrival: iso(T0 + 210), timestamp: iso(T0 + 110) }] },
+        { rows: [{ lineId: 'dlr', vehicleId: '475', naptanId: '940GZZDLSHA', expectedArrival: iso(T0 + 100), timestamp: iso(T0 + 30) }] },
+      ],
+      { topology },
+    );
+    expect(validDlrRepeat.events).toHaveLength(1);
+    expect(validDlrRepeat.events[0]).toMatchObject({ from: '940GZZDLBNK', to: '940GZZDLSHA', runSec: 85 });
+  });
+
+  test('detects conflicts between timed and untimed rows in the same poll (location, At Platform, and arrival-only)', () => {
+    const topology = buildTopologyFromStationSequences();
+
+    // Location mode: timed At Piccadilly Circus + untimed At Regent's Park
+    const timedPcc = { lineId: 'bakerloo', vehicleId: '480', currentLocation: 'At Piccadilly Circus', timestamp: iso(T0 + 60), read: iso(T0 + 62) };
+    const untimedRgp = { lineId: 'bakerloo', vehicleId: '480', currentLocation: "At Regent's Park", read: iso(T0 + 62) };
+    for (const pair of [
+      [timedPcc, untimedRgp],
+      [untimedRgp, timedPcc],
+    ]) {
+      const res = inferHopEvents(
+        [
+          { rows: [{ lineId: 'bakerloo', vehicleId: '480', currentLocation: 'At Oxford Circus', timestamp: iso(T0) }] },
+          { rows: [{ lineId: 'bakerloo', vehicleId: '480', currentLocation: 'Approaching Piccadilly Circus', timestamp: iso(T0 + 30) }] },
+          { rows: pair },
+        ],
+        { topology },
+      );
+      expect(res.events).toHaveLength(0);
+      expect(res.rejections['ambiguous-id']).toBe(1);
+    }
+
+    // H&C and Circle: timed named arrival + untimed off-line At Platform row
+    for (const [lineId, named, approach, badStop] of [
+      ['hammersmith-city', 'At Aldgate East', 'Approaching Aldgate East', '940GZZLUALD'],
+      ['circle', 'At Aldgate', 'Approaching Aldgate', '940GZZLUADE'],
+    ] as const) {
+      const res = inferHopEvents(
+        [
+          { rows: [{ lineId, vehicleId: '481', currentLocation: 'At Liverpool Street', timestamp: iso(T0) }] },
+          { rows: [{ lineId, vehicleId: '481', currentLocation: approach, timestamp: iso(T0 + 30) }] },
+          {
+            rows: [
+              { lineId, vehicleId: '481', currentLocation: named, timestamp: iso(T0 + 60) },
+              { lineId, vehicleId: '481', naptanId: badStop, currentLocation: 'At Platform' },
+            ],
+          },
+        ],
+        { topology },
+      );
+      expect(res.events).toHaveLength(0);
+      expect(res.rejections['ambiguous-id']).toBe(1);
+    }
+
+    // Arrival-only mode: pending t=110 Limehouse followed by conflicting t=110 unknown + untimed Westferry
+    const resArr = inferHopEvents(
+      [
+        { rows: [{ lineId: 'dlr', vehicleId: '482', naptanId: '940GZZDLBNK', expectedArrival: iso(T0 + 15), timestamp: iso(T0), direction: 'outbound' }] },
+        { rows: [{ lineId: 'dlr', vehicleId: '482', naptanId: '940GZZDLSHA', expectedArrival: iso(T0 + 100), timestamp: iso(T0 + 30), direction: 'outbound' }] },
+        { rows: [{ lineId: 'dlr', vehicleId: '482', naptanId: '940GZZDLLIM', expectedArrival: iso(T0 + 210), timestamp: iso(T0 + 110), direction: 'outbound' }] },
+        {
+          rows: [
+            { lineId: 'dlr', vehicleId: '482', naptanId: '940GZZUNKNOWN', expectedArrival: iso(T0 + 100), timestamp: iso(T0 + 110), direction: 'inbound' },
+            { lineId: 'dlr', vehicleId: '482', naptanId: '940GZZDLWFE', expectedArrival: iso(T0 + 300) },
+          ],
+        },
+      ],
+      { topology },
+    );
+    expect(resArr.events).toHaveLength(0);
+    expect(resArr.rejections['ambiguous-id']).toBe(1);
+  });
+
+  test('rejects abbreviated cross-station names, dashed/rail-mode qualifiers, and post-platform qualifiers while accepting legitimate qualifiers', () => {
+    const topology = buildTopologyFromStationSequences();
+    const northern = createStationNameResolver(topology.get('northern')!);
+    const circle = createStationNameResolver(topology.get('circle')!);
+    const district = createStationNameResolver(topology.get('district')!);
+    const bakerloo = createStationNameResolver(topology.get('bakerloo')!);
+    const central = createStationNameResolver(topology.get('central')!);
+    const hc = createStationNameResolver(topology.get('hammersmith-city')!);
+    const jubilee = createStationNameResolver(topology.get('jubilee')!);
+
+    // Six false-positive spellings must all return null.
+    expect(northern.resolve('Edgware Rd')).toBeNull();
+    expect(northern.resolve('Euston Sq')).toBeNull();
+    expect(circle.resolve('Aldgate E.')).toBeNull();
+    expect(district.resolve('Paddington (H and C)')).toBeNull();
+    expect(bakerloo.resolve('Paddington - H&C')).toBeNull();
+    expect(central.resolve('Shepherds Bush Rail Station')).toBeNull();
+    expect(central.resolve('Bank North Hall')).toBeNull();
+
+    // Post-platform qualifier bypass must fail closed on both Circle and H&C.
+    expect(circle.resolve('Paddington (Suburban) Platform 2 (Bakerloo)')).toBeNull();
+    expect(hc.resolve('Paddington (Suburban) Platform 2 (Bakerloo)')).toBeNull();
+    expect(circle.resolve('Paddington (Suburban) Platform 2 (District Line)')).toBeNull();
+    expect(hc.resolve('Paddington (Suburban) Platform 2 (District Line)')).toBeNull();
+
+    // Paddington (Suburban) positive on H&C & Circle, negative on District & Bakerloo.
+    expect(hc.resolve('Paddington (Suburban)')).toBe('940GZZLUPAH');
+    expect(circle.resolve('Paddington (Suburban)')).toBe('940GZZLUPAH');
+    expect(hc.resolve('Paddington (Suburban) Platform 2')).toBe('940GZZLUPAH');
+    expect(district.resolve('Paddington (Suburban)')).toBeNull();
+    expect(bakerloo.resolve('Paddington (Suburban)')).toBeNull();
+
+    // Legitimate same-line qualifiers, Underground mode suffix, and track codes must resolve.
+    expect(bakerloo.resolve('Oxford Circus (Bakerloo)')).toBe('940GZZLUOXC');
+    expect(circle.resolve('Aldgate (Circle)')).toBe('940GZZLUALD');
+    expect(district.resolve('Aldgate East (District Line)')).toBe('940GZZLUADE');
+    expect(jubilee.resolve('Baker Street (Jubilee Line)')).toBe('940GZZLUBST');
+    expect(central.resolve("Shepherd's Bush Underground")).toBe('940GZZLUSBC');
+    expect(bakerloo.resolve('Edgware Road (20B-20A)')).toBe('940GZZLUERB');
+    expect(hc.resolve('Paddington (Suburban) (20B-20A)')).toBe('940GZZLUPAH');
+
+    // End-to-end false-run guard for Shepherds Bush Rail Station on Central.
+    const railRun = inferHopEvents(
+      [
+        { rows: [{ lineId: 'central', vehicleId: '490', currentLocation: 'At Holland Park', timestamp: iso(T0) }] },
+        { rows: [{ lineId: 'central', vehicleId: '490', currentLocation: 'Approaching Shepherds Bush Rail Station', timestamp: iso(T0 + 30) }] },
+        { rows: [{ lineId: 'central', vehicleId: '490', currentLocation: 'At Shepherds Bush Rail Station', timestamp: iso(T0 + 60) }] },
+      ],
+      { topology },
+    );
+    expect(railRun.events).toHaveLength(0);
+    expect(railRun.rejections['unresolved-station']).toBe(2);
+  });
+
+  test('does not collapse rows with whitespace-altered unparseable timestamps in row signatures', () => {
+    const topology = buildTopologyFromStationSequences();
+
+    // Arrival-only Bank ETA whitespace variant (both orders, split and combined).
+    const validEta = { lineId: 'dlr', vehicleId: '491', naptanId: '940GZZDLBNK', expectedArrival: iso(T0 + 15), timestamp: iso(T0) };
+    const spacedEta = { lineId: 'dlr', vehicleId: '491', naptanId: '940GZZDLBNK', expectedArrival: ` ${iso(T0 + 15)}`, timestamp: iso(T0) };
+    for (const head of [
+      [{ rows: [validEta] }, { rows: [spacedEta] }],
+      [{ rows: [spacedEta] }, { rows: [validEta] }],
+      [{ rows: [validEta, spacedEta] }],
+      [{ rows: [spacedEta, validEta] }],
+    ]) {
+      const res = inferHopEvents(
+        [
+          ...head,
+          { rows: [{ lineId: 'dlr', vehicleId: '491', naptanId: '940GZZDLSHA', expectedArrival: iso(T0 + 100), timestamp: iso(T0 + 30) }] },
+          { rows: [{ lineId: 'dlr', vehicleId: '491', naptanId: '940GZZDLLIM', expectedArrival: iso(T0 + 210), timestamp: iso(T0 + 110) }] },
+        ],
+        { topology },
+      );
+      expect(res.events).toHaveLength(0);
+      expect(res.rejections['ambiguous-id']).toBe(1);
+    }
+
+    // Location mode read-timestamp whitespace variant (both orders).
+    const stalePcc = { lineId: 'bakerloo', vehicleId: '492', currentLocation: 'At Piccadilly Circus', timestamp: iso(T0 + 60), read: iso(T0 + 55) };
+    const freshRgp = { lineId: 'bakerloo', vehicleId: '492', currentLocation: "At Regent's Park", timestamp: iso(T0 + 60), read: iso(T0 + 62) };
+    const spacedRgp = { lineId: 'bakerloo', vehicleId: '492', currentLocation: "At Regent's Park", timestamp: iso(T0 + 60), read: ` ${iso(T0 + 62)}` };
+    for (const tail of [
+      [{ rows: [stalePcc] }, { rows: [freshRgp] }, { rows: [spacedRgp] }],
+      [{ rows: [stalePcc] }, { rows: [spacedRgp] }, { rows: [freshRgp] }],
+      [{ rows: [freshRgp] }, { rows: [spacedRgp] }, { rows: [stalePcc] }],
+    ]) {
+      const res = inferHopEvents(
+        [
+          { rows: [{ lineId: 'bakerloo', vehicleId: '492', currentLocation: 'At Oxford Circus', timestamp: iso(T0) }] },
+          { rows: [{ lineId: 'bakerloo', vehicleId: '492', currentLocation: 'Left Oxford Circus', timestamp: iso(T0 + 30) }] },
+          ...tail,
+        ],
+        { topology },
+      );
+      expect(res.events).toHaveLength(0);
+      expect(res.rejections['ambiguous-id']).toBe(1);
+    }
+  });
+
+  test('bounds pending row accumulation across thousands of distinct read times and fails closed on overflow', () => {
+    const topology = buildTopologyFromStationSequences();
+
+    // 5,000 observations with strictly increasing read times at the same source timestamp
+    // must keep memory bounded and still emit the valid hop.
+    const inferer = createHopInferer({ topology });
+    inferer.pushPoll({
+      rows: [{ lineId: 'bakerloo', vehicleId: '495', currentLocation: 'At Oxford Circus', timestamp: iso(T0), read: iso(T0) }],
+    });
+    inferer.pushPoll({
+      rows: [{ lineId: 'bakerloo', vehicleId: '495', currentLocation: 'Approaching Piccadilly Circus', timestamp: iso(T0 + 30), read: iso(T0 + 30) }],
+    });
+    for (let i = 0; i < 5000; i += 1) {
+      inferer.pushPoll({
+        rows: [
+          {
+            lineId: 'bakerloo',
+            vehicleId: '495',
+            currentLocation: 'At Piccadilly Circus',
+            timestamp: iso(T0 + 60),
+            read: iso(T0 + 60 + i),
+          },
+        ],
+      });
+    }
+    const boundedRes = inferer.finish();
+    expect(boundedRes.events).toHaveLength(1);
+    expect(boundedRes.events[0]).toMatchObject({ from: '940GZZLUOXC', to: '940GZZLUPCC', runSec: 30 });
+
+    // >1,024 distinct unreadable rows at the same timestamp must fail closed as ambiguous-id.
+    const overflowInferer = createHopInferer({ topology });
+    overflowInferer.pushPoll({
+      rows: [{ lineId: 'bakerloo', vehicleId: '496', currentLocation: 'At Oxford Circus', timestamp: iso(T0) }],
+    });
+    overflowInferer.pushPoll({
+      rows: [{ lineId: 'bakerloo', vehicleId: '496', currentLocation: 'Approaching Piccadilly Circus', timestamp: iso(T0 + 30) }],
+    });
+    for (let i = 0; i < 1100; i += 1) {
+      overflowInferer.pushPoll({
+        rows: [
+          {
+            lineId: 'bakerloo',
+            vehicleId: '496',
+            naptanId: `STOP_${i}`,
+            currentLocation: 'At Piccadilly Circus',
+            timestamp: iso(T0 + 60),
+          },
+        ],
+      });
+    }
+    const overflowRes = overflowInferer.finish();
+    expect(overflowRes.events).toHaveLength(0);
+    expect(overflowRes.rejections['ambiguous-id']).toBe(1);
   });
 });
 

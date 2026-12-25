@@ -85,43 +85,235 @@ const LOCATION_NAME_ALIASES: ReadonlyMap<string, string> = new Map([
  */
 const LINE_QUALIFIER_RE = /\s*\((?:[^)]*\bline\b|bakerloo|central|london)\)/gi;
 
-/** Keywords inside a parenthetical that identify a line or rail-mode disambiguator. */
-const EXPLICIT_QUALIFIER_RE =
-  /\b(line|bakerloo|central|circle|district|dist|piccadilly|picc|hammersmith|h\s*&\s*c|metropolitan|jubilee|northern|victoria|waterloo|dlr|overground|elizabeth|thameslink|rail)\b/i;
-
 /** Station name without its line qualifier, e.g. "Edgware Road" or "Paddington". */
 const withoutLineQualifier = (name: string): string =>
   name.replace(LINE_QUALIFIER_RE, '').replace(/[-\s]+underground$/i, '');
 
+type RailMode = 'underground' | 'dlr' | 'rail' | 'overground' | 'elizabeth' | 'tram';
+
+const UNDERGROUND_LINES: ReadonlySet<string> = new Set([
+  'bakerloo',
+  'central',
+  'circle',
+  'district',
+  'hammersmith-city',
+  'jubilee',
+  'metropolitan',
+  'northern',
+  'piccadilly',
+  'victoria',
+  'waterloo-city',
+]);
+
+const OVERGROUND_LINES: ReadonlySet<string> = new Set([
+  'liberty',
+  'lioness',
+  'mildmay',
+  'suffragette',
+  'weaver',
+  'windrush',
+  'london-overground',
+]);
+
+const lineMode = (lineId: string): RailMode | null => {
+  if (UNDERGROUND_LINES.has(lineId)) return 'underground';
+  if (lineId === 'dlr') return 'dlr';
+  if (lineId === 'elizabeth') return 'elizabeth';
+  if (lineId === 'tram') return 'tram';
+  if (OVERGROUND_LINES.has(lineId)) return 'overground';
+  return null;
+};
+
 /**
- * Return true when `stationText` carries an explicit parenthetical line/mode
- * qualifier (such as "(Circle)" or "(District Line)") that does not match
- * `entryNorm`. Non-line parentheticals such as track point codes "(20B-20A)"
- * are ignored.
+ * Track/point code parentheticals appended by TfL signalling (e.g. "(20B-20A)",
+ * "(21A)", "(42/43)").
  */
-const hasIncompatibleLineQualifier = (stationText: string, entryNorm: string): boolean => {
-  for (const match of stationText.matchAll(/\(([^)]+)\)/g)) {
-    const inner = match[1];
-    if (!EXPLICIT_QUALIFIER_RE.test(inner)) continue;
-    const qualCore = normalizeStationName(inner).replace(/line$/, '');
-    if (qualCore.length > 0 && !entryNorm.includes(qualCore)) {
-      return true;
+const TRACK_CODE_PAREN_RE = /^\s*[a-z]?\d+[a-z]?(?:\s*[-/]\s*[a-z]?\d+[a-z]?)*\s*$/i;
+
+const LINE_QUALIFIER_PATTERNS: ReadonlyArray<{ re: RegExp; lines: readonly string[] }> = [
+  { re: /\bbakerloo\b/i, lines: ['bakerloo'] },
+  { re: /\bcentral\b/i, lines: ['central'] },
+  { re: /\bcircle\b/i, lines: ['circle'] },
+  { re: /\b(?:district|dist)\b/i, lines: ['district'] },
+  { re: /\b(?:hammersmith|h\s*&\s*c|h\s+and\s+c|hc)\b/i, lines: ['hammersmith-city'] },
+  { re: /\bjubilee\b/i, lines: ['jubilee'] },
+  { re: /\b(?:metropolitan|met)\b/i, lines: ['metropolitan'] },
+  { re: /\bnorthern\b/i, lines: ['northern'] },
+  { re: /\b(?:piccadilly|picc)\b/i, lines: ['piccadilly'] },
+  { re: /\bvictoria\b/i, lines: ['victoria'] },
+  { re: /\b(?:waterloo\s*(?:&|and)\s*city|w\s*&\s*c|w\s+and\s+c)\b/i, lines: ['waterloo-city'] },
+  { re: /\bdlr\b/i, lines: ['dlr'] },
+  { re: /\belizabeth\b/i, lines: ['elizabeth'] },
+  { re: /\boverground\b/i, lines: [...OVERGROUND_LINES] },
+  { re: /\bliberty\b/i, lines: ['liberty'] },
+  { re: /\blioness\b/i, lines: ['lioness'] },
+  { re: /\bmildmay\b/i, lines: ['mildmay'] },
+  { re: /\bsuffragette\b/i, lines: ['suffragette'] },
+  { re: /\bweaver\b/i, lines: ['weaver'] },
+  { re: /\bwindrush\b/i, lines: ['windrush'] },
+];
+
+const MODE_QUALIFIER_PATTERNS: ReadonlyArray<{ re: RegExp; mode: RailMode }> = [
+  { re: /\bthameslink\b/i, mode: 'rail' },
+  { re: /\brail\b/i, mode: 'rail' },
+  { re: /\boverground\b/i, mode: 'overground' },
+  { re: /\bdlr\b/i, mode: 'dlr' },
+  { re: /\belizabeth\b/i, mode: 'elizabeth' },
+  { re: /\btram\b/i, mode: 'tram' },
+  { re: /\bunderground\b/i, mode: 'underground' },
+];
+
+/** Extract all line IDs explicitly referenced inside a qualifier fragment. */
+const extractQualifierLines = (fragment: string): Set<string> => {
+  const lines = new Set<string>();
+  for (const { re, lines: matched } of LINE_QUALIFIER_PATTERNS) {
+    if (re.test(fragment)) {
+      for (const id of matched) lines.add(id);
     }
+  }
+  return lines;
+};
+
+/** Extract all rail modes explicitly referenced inside a fragment. */
+const extractModes = (fragment: string): Set<RailMode> => {
+  const modes = new Set<RailMode>();
+  for (const { re, mode } of MODE_QUALIFIER_PATTERNS) {
+    if (re.test(fragment)) {
+      modes.add(mode);
+    }
+  }
+  return modes;
+};
+
+const isModeCompatibleWithLine = (mode: RailMode, lineId: string): boolean => {
+  const expected = lineMode(lineId);
+  if (expected === null) return true;
+  if (mode === expected) return true;
+  // Elizabeth and Overground stations in TfL sequences carry "Rail Station".
+  if (mode === 'rail' && (expected === 'elizabeth' || expected === 'overground')) {
+    return true;
   }
   return false;
 };
 
+/**
+ * Expand common British street/station abbreviations before normalisation so
+ * distinct stations like "Edgware Rd", "Euston Sq", and "Aldgate E." stay
+ * distinct from "Edgware", "Euston", and "Aldgate".
+ */
+const expandAbbreviations = (raw: string): string =>
+  raw
+    .replace(/\bst\.?(?=\s|$)/gi, 'saint')
+    .replace(/\brd\.?(?=\s|$)/gi, 'road')
+    .replace(/\bsq\.?(?=\s|$)/gi, 'square')
+    .replace(/\bpk\.?(?=\s|$)/gi, 'park')
+    .replace(/\bjn\.?(?=\s|$)/gi, 'junction')
+    .replace(/\be\.(?=\s|$)/gi, 'east')
+    .replace(/\bw\.(?=\s|$)/gi, 'west')
+    .replace(/\bn\.(?=\s|$)/gi, 'north')
+    .replace(/\bs\.(?=\s|$)/gi, 'south');
+
+const normalizeCore = (raw: string): string =>
+  expandAbbreviations(raw)
+    .toLowerCase()
+    .replace(/&/g, 'and')
+    .replace(/[^a-z0-9]/g, '');
+
+interface ParsedStationQuery {
+  coreNorm: string;
+  /** Each parenthetical or dashed qualifier group's referenced line IDs (every group must be compatible). */
+  lineQualifierGroups: Set<string>[];
+  /** Explicit rail modes found anywhere in the raw station text. */
+  explicitModes: Set<RailMode>;
+  /** True if an unrecognised line-like qualifier was present (fail closed). */
+  hasUnknownLineQualifier: boolean;
+}
+
+/**
+ * Parse a raw `stationText` BEFORE stripping platform suffixes so that
+ * contradictory qualifiers after a platform number (such as
+ * "Paddington (Suburban) Platform 2 (Bakerloo)") are never discarded unseen.
+ */
+const parseStationQuery = (stationText: string): ParsedStationQuery => {
+  const lineQualifierGroups: Set<string>[] = [];
+  const explicitModes = extractModes(stationText);
+  let hasUnknownLineQualifier = false;
+
+  // 1. Inspect every parenthetical anywhere in the raw string (including after "Platform N").
+  for (const match of stationText.matchAll(/\(([^)]+)\)/g)) {
+    const inner = match[1];
+    if (TRACK_CODE_PAREN_RE.test(inner)) continue;
+    const lines = extractQualifierLines(inner);
+    if (lines.size > 0) {
+      lineQualifierGroups.push(lines);
+    } else if (/\bline\b/i.test(inner)) {
+      hasUnknownLineQualifier = true;
+    }
+  }
+
+  // 2. Inspect dashed/hyphenated trailing qualifiers (e.g. "Paddington - H&C",
+  //    "Paddington - District Line"), before stripping platform suffixes.
+  const withoutPlatform = stationText
+    .replace(/,?\s*\bheading\s+towards\b.*$/i, '')
+    .replace(/\bplat?form(?:\s*\d+)?.*$/i, '')
+    .replace(/\s+\bp\d+\b.*$/i, '')
+    .trim();
+  let coreText = withoutPlatform;
+
+  const dashMatch = /^(.*?)\s+[-–—]\s+([^()]+)$/.exec(coreText);
+  if (dashMatch) {
+    const tail = dashMatch[2].trim();
+    const tailLines = extractQualifierLines(tail);
+    const tailModes = extractModes(tail);
+    if (tailLines.size > 0) {
+      lineQualifierGroups.push(tailLines);
+      coreText = dashMatch[1].trim();
+    } else if (tailModes.size > 0) {
+      coreText = dashMatch[1].trim();
+    } else if (/\bline\b/i.test(tail)) {
+      hasUnknownLineQualifier = true;
+    }
+  }
+
+  // 3. Strip recognised benign suffixes from coreText:
+  //    - track/point code parentheticals "(20B-20A)"
+  //    - explicit line/mode parentheticals (already captured in lineQualifierGroups/explicitModes)
+  //    - "(London)" city suffix
+  //    - trailing mode/station words ("Underground Station", "Underground", "Rail Station", "Station")
+  coreText = coreText.replace(/\s*\(([^)]+)\)/g, (full, inner: string) => {
+    if (TRACK_CODE_PAREN_RE.test(inner)) return '';
+    if (/^\s*london\s*$/i.test(inner)) return '';
+    if (extractQualifierLines(inner).size > 0) return '';
+    if (extractModes(inner).size > 0 && /^\s*(?:underground|dlr|rail|overground|elizabeth|tram|thameslink)(?:\s+station)?\s*$/i.test(inner)) {
+      return '';
+    }
+    return full;
+  });
+
+  coreText = coreText
+    .replace(/[-\s]+\b(?:underground|dlr|rail|overground|elizabeth|tram)\s+station\b\s*$/i, '')
+    .replace(/[-\s]+\b(?:underground|dlr|overground)\b\s*$/i, '')
+    .replace(/\s+\bstation\b\s*$/i, '')
+    .trim();
+
+  return {
+    coreNorm: normalizeCore(coreText),
+    lineQualifierGroups,
+    explicitModes,
+    hasUnknownLineQualifier,
+  };
+};
+
 let cachedKnownStationNames: Set<string> | null = null;
-let cachedKnownStationNameList: string[] | null = null;
 
 /**
  * Normalised names of every station in the bundled catalogue (line sequences
  * and station hubs), across all lines, including names without their line
  * qualifier ("edgwareroad").
  */
-const knownStationNames = (): { set: Set<string>; list: readonly string[] } => {
-  if (cachedKnownStationNames && cachedKnownStationNameList) {
-    return { set: cachedKnownStationNames, list: cachedKnownStationNameList };
+const knownStationNames = (): Set<string> => {
+  if (cachedKnownStationNames) {
+    return cachedKnownStationNames;
   }
   const names = new Set<string>();
   const addName = (name: string): void => {
@@ -144,8 +336,7 @@ const knownStationNames = (): { set: Set<string>; list: readonly string[] } => {
   }
   names.delete('');
   cachedKnownStationNames = names;
-  cachedKnownStationNameList = [...names];
-  return { set: cachedKnownStationNames, list: cachedKnownStationNameList };
+  return cachedKnownStationNames;
 };
 
 /** Pre-indexed normalised station lookup for a single line. */
@@ -155,10 +346,12 @@ export interface StationNameResolver {
 
 /**
  * Build a fail-closed station name resolver for a line.
- * Returns a NaPTAN id only on an exact match or a unique prefix match.
+ * Returns a NaPTAN id only on an exact match or a unique prefix-of-entry match,
+ * after validating explicit line and mode qualifiers against station membership.
  */
 export const createStationNameResolver = (topology: LineTopology): StationNameResolver => {
   const exact = new Map<string, string | null>();
+  const stationMeta = new Map<string, { canonicalLines: Set<string>; canonicalModes: Set<RailMode> }>();
   const entries: Array<{ norm: string; id: string }> = [];
 
   for (const [id, name] of topology.stations.entries()) {
@@ -168,16 +361,25 @@ export const createStationNameResolver = (topology: LineTopology): StationNameRe
     if (prev === undefined) {
       exact.set(norm, id);
     } else if (prev !== id) {
-      // Ambiguous normalized name across two distinct NaPTAN ids -> fail closed.
       exact.set(norm, null);
     }
     entries.push({ norm, id });
+
+    const canonicalLines = new Set<string>();
+    for (const match of name.matchAll(/\(([^)]+)\)/g)) {
+      for (const lid of extractQualifierLines(match[1])) {
+        canonicalLines.add(lid);
+      }
+    }
+    stationMeta.set(id, {
+      canonicalLines,
+      canonicalModes: extractModes(name),
+    });
   }
 
   // Location strings drop line qualifiers ("Edgware Road" for "Edgware Road
   // (Bakerloo)", "Shepherd's Bush" for "Shepherd's Bush (Central)"), so index
-  // the unqualified name for exact matching only (never general prefix matching,
-  // which would let "Edgware Road (Circle)" match Bakerloo's station).
+  // the unqualified name for exact matching only.
   for (const [id, name] of topology.stations.entries()) {
     const unqualified = withoutLineQualifier(name);
     if (unqualified === name) continue;
@@ -186,42 +388,67 @@ export const createStationNameResolver = (topology: LineTopology): StationNameRe
     exact.set(norm, id);
   }
 
+  const isCompatibleWithStation = (query: ParsedStationQuery, stationId: string): boolean => {
+    if (query.hasUnknownLineQualifier) return false;
+    const meta = stationMeta.get(stationId);
+    for (const mode of query.explicitModes) {
+      if (!isModeCompatibleWithLine(mode, topology.lineId) && !meta?.canonicalModes.has(mode)) {
+        return false;
+      }
+    }
+    for (const group of query.lineQualifierGroups) {
+      const matchesLine = group.has(topology.lineId);
+      const matchesStation =
+        meta !== undefined && [...group].some((lid) => meta.canonicalLines.has(lid));
+      if (!matchesLine && !matchesStation) {
+        return false;
+      }
+    }
+    return true;
+  };
+
   return {
     resolve(stationText: string): string | null {
-      const rawNorm = normalizeStationName(stationText);
-      const norm = LOCATION_NAME_ALIASES.get(rawNorm) ?? rawNorm;
-      if (norm.length < 3) return null;
+      const query = parseStationQuery(stationText);
+      if (query.hasUnknownLineQualifier) return null;
 
-      if (exact.has(norm)) {
-        return exact.get(norm) ?? null;
+      // Also check full normalised form (which preserves canonical qualifiers like
+      // "Edgware Road (Bakerloo Line)" -> "edgwareroadbakerlooline" or aliases
+      // like "Paddington (Suburban)" -> "paddingtonsuburban").
+      const rawNorm = normalizeStationName(stationText);
+      const rawAliased = LOCATION_NAME_ALIASES.get(rawNorm) ?? rawNorm;
+      const coreAliased = LOCATION_NAME_ALIASES.get(query.coreNorm) ?? query.coreNorm;
+
+      // 1. Exact match on full raw/aliased form (e.g. "Paddington (Suburban)",
+      //    "Edgware Road (Circle Line)", "St. John Wood").
+      if (rawAliased.length >= 3 && exact.has(rawAliased)) {
+        const hit = exact.get(rawAliased) ?? null;
+        return hit !== null && isCompatibleWithStation(query, hit) ? hit : null;
       }
 
-      const known = knownStationNames();
+      // 2. Exact match on core form after stripping benign suffixes (e.g.
+      //    "Oxford Circus (Bakerloo)", "Edgware Road (20B-20A)",
+      //    "Paddington (Suburban) (20B-20A)", "Shepherd's Bush Underground").
+      if (coreAliased.length >= 3 && exact.has(coreAliased)) {
+        const hit = exact.get(coreAliased) ?? null;
+        return hit !== null && isCompatibleWithStation(query, hit) ? hit : null;
+      }
+
+      const norm = coreAliased;
+      if (norm.length < 3) return null;
 
       // A full name of a different station elsewhere in the catalogue must not
-      // be reinterpreted as a prefix match on this line ("Aldgate East" is not
-      // Aldgate, "Edgware Road" is not Edgware).
-      if (known.set.has(norm)) return null;
+      // be reinterpreted as a prefix match on this line ("Aldgate" on H&C,
+      // "Aldgate East" on Circle, "Edgware Road" / "Edgware Rd" on Northern).
+      const known = knownStationNames();
+      if (known.has(norm) || known.has(rawAliased)) return null;
 
+      // 3. Unique prefix-of-entry match only (e.g. "Oxford" -> "Oxford Circus",
+      //    "Piccadilly" -> "Piccadilly Circus"). Never allow arbitrary trailing
+      //    suffixes via norm.startsWith(entry.norm).
       const matches = new Set<string>();
       for (const entry of entries) {
-        if (entry.norm.startsWith(norm)) {
-          matches.add(entry.id);
-          if (matches.size > 1) return null;
-        } else if (norm.startsWith(entry.norm)) {
-          if (hasIncompatibleLineQualifier(stationText, entry.norm)) {
-            continue;
-          }
-          // Reject when the input starts with a longer known station name
-          // from elsewhere in the catalogue (e.g. "Aldgate East Underground"
-          // must not match "Aldgate"; "West Hampstead Thameslink" must not
-          // match "West Ham").
-          const matchedLongerKnown = known.list.some(
-            (k) => k.length > entry.norm.length && norm.startsWith(k),
-          );
-          if (matchedLongerKnown) {
-            continue;
-          }
+        if (entry.norm.startsWith(norm) && isCompatibleWithStation(query, entry.id)) {
           matches.add(entry.id);
           if (matches.size > 1) return null;
         }

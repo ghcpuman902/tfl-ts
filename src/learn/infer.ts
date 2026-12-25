@@ -36,6 +36,13 @@ const DEFAULT_MAX_RUN_SEC = 900;
 const DEFAULT_MIN_DWELL_SEC = 0;
 const DEFAULT_MAX_DWELL_SEC = 600;
 
+/**
+ * Fail-closed upper bound on distinct retained rows inside a single pending
+ * timestamp group/cluster so adversarial or degenerate feeds cannot grow
+ * per-vehicle memory without bound.
+ */
+const MAX_PENDING_ROWS_PER_GROUP = 1024;
+
 type ResolvedLocationObs =
   | { state: 'at'; stationId: string }
   | { state: 'away'; phase: 'departed'; stationId: string }
@@ -122,17 +129,33 @@ const resolvedLocationKey = (obs: ResolvedLocationObs): string => {
   return `bet:${obs.pairs.map(([a, b]) => `${a}/${b}`).join(',')}`;
 };
 
+/**
+ * Unambiguous structured row signature consistent with inference semantics:
+ * non-timestamp text fields are trimmed as in inference, while timestamp fields
+ * are preserved verbatim so whitespace differences that alter `Date.parse`
+ * never collapse distinct rows.
+ */
 const rowSignature = (row: ArrivalRow): string =>
-  [
+  JSON.stringify([
     normField(row.naptanId),
     normField(row.currentLocation),
     normField(row.direction),
     normField(row.destinationNaptanId),
-    normField(row.expectedArrival),
-    normField(row.timestamp),
-    normField(row.timing?.read),
-    normField(row.read),
-  ].join('\0');
+    row.expectedArrival ?? null,
+    row.timestamp ?? null,
+    row.timing?.read ?? null,
+    row.read ?? null,
+  ]);
+
+/** Content key (excluding read/timestamp) used to retain at most two distinct stale witnesses. */
+const rowContentKey = (row: ArrivalRow): string =>
+  JSON.stringify([
+    normField(row.naptanId),
+    normField(row.currentLocation),
+    normField(row.direction),
+    normField(row.destinationNaptanId),
+    row.expectedArrival ?? null,
+  ]);
 
 const canAwaySupportArrivalAt = (
   away: AwayObservation,
@@ -259,6 +282,191 @@ const freshestRows = (rows: ArrivalRow[]): ArrivalRow[] => {
 };
 
 /**
+ * Pure within-poll consistency check for location-mode rows (including mixed
+ * timed and untimed rows in the same poll).
+ */
+const hasLocationConsistencyConflict = (
+  rows: readonly ArrivalRow[],
+  resolver: StationNameResolver,
+): boolean => {
+  let locationText: string | null = null;
+  let resolvedNamed: ReturnType<typeof resolveLocationObs> | null = null;
+  let resolvedNamedKey: string | null = null;
+  let hasAtPlatformRow = false;
+  let atPlatformNaptanId: string | null = null;
+  let direction: string | null = null;
+  let destinationId: string | null = null;
+
+  for (const row of rows) {
+    const loc = normField(row.currentLocation);
+    if (/^At\s+Platform$/i.test(loc)) {
+      hasAtPlatformRow = true;
+      const stopId = normField(row.naptanId);
+      if (stopId) {
+        if (atPlatformNaptanId === null) {
+          atPlatformNaptanId = stopId;
+        } else if (atPlatformNaptanId !== stopId) {
+          return true;
+        }
+      }
+    } else {
+      const rowResolved = resolveLocationObs(loc, false, null, resolver);
+      const rowKey = rowResolved.ok ? resolvedLocationKey(rowResolved.obs) : null;
+      if (resolvedNamed === null) {
+        locationText = loc;
+        resolvedNamed = rowResolved;
+        resolvedNamedKey = rowKey;
+      } else if (rowKey !== null && resolvedNamedKey !== null && rowKey === resolvedNamedKey) {
+        // Equivalent resolved locations agree.
+      } else if (rowKey === null && resolvedNamedKey === null && loc === locationText) {
+        // Identical unparseable/unresolved strings agree.
+      } else {
+        return true;
+      }
+    }
+
+    const dir = normField(row.direction);
+    if (dir) {
+      if (direction === null) {
+        direction = dir;
+      } else if (dir !== direction) {
+        return true;
+      }
+    }
+
+    const dest = normField(row.destinationNaptanId);
+    if (dest) {
+      if (destinationId === null) {
+        destinationId = dest;
+      } else if (dest !== destinationId) {
+        return true;
+      }
+    }
+  }
+
+  if (hasAtPlatformRow && locationText !== null) {
+    const platformConflict = parseCurrentLocation(locationText);
+    if (platformConflict?.state === 'away') {
+      return true;
+    }
+    if (platformConflict?.state === 'at' && atPlatformNaptanId !== null) {
+      const namedStationId = resolver.resolve(platformConflict.stationText);
+      if (namedStationId !== null && namedStationId !== atPlatformNaptanId) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+};
+
+/**
+ * Bounded incremental row accumulator that mirrors `freshestRows` semantics in
+ * O(1) memory when read timestamps advance monotonically, while retaining up to
+ * two distinct stale witnesses so a later unreadable row still detects conflicts
+ * identically regardless of arrival order.
+ */
+interface FreshRowBucket {
+  allReadable: boolean;
+  maxRead: number;
+  rows: ArrivalRow[];
+  seen: Set<string>;
+  witnesses: ArrivalRow[];
+  witnessContentKeys: Set<string>;
+  overflowed: boolean;
+}
+
+const createFreshRowBucket = (): FreshRowBucket => ({
+  allReadable: true,
+  maxRead: Number.NEGATIVE_INFINITY,
+  rows: [],
+  seen: new Set(),
+  witnesses: [],
+  witnessContentKeys: new Set(),
+  overflowed: false,
+});
+
+const recordStaleWitness = (bucket: FreshRowBucket, row: ArrivalRow): void => {
+  if (bucket.witnesses.length >= 2) return;
+  const ck = rowContentKey(row);
+  if (bucket.witnessContentKeys.has(ck)) return;
+  bucket.witnessContentKeys.add(ck);
+  bucket.witnesses.push(row);
+};
+
+const addRowToFreshBucket = (bucket: FreshRowBucket, row: ArrivalRow): void => {
+  if (bucket.overflowed) return;
+  const sig = rowSignature(row);
+  if (bucket.seen.has(sig)) return;
+
+  const read = rowReadSec(row);
+  if (read === null) {
+    if (bucket.allReadable) {
+      bucket.allReadable = false;
+      for (const w of bucket.witnesses) {
+        const wSig = rowSignature(w);
+        if (!bucket.seen.has(wSig)) {
+          bucket.seen.add(wSig);
+          bucket.rows.push(w);
+        }
+      }
+      bucket.witnesses = [];
+      bucket.witnessContentKeys.clear();
+    }
+    bucket.seen.add(sig);
+    bucket.rows.push(row);
+  } else if (bucket.allReadable) {
+    if (bucket.rows.length === 0) {
+      bucket.maxRead = read;
+      bucket.seen.add(sig);
+      bucket.rows.push(row);
+    } else if (read < bucket.maxRead) {
+      recordStaleWitness(bucket, row);
+      return;
+    } else if (read > bucket.maxRead) {
+      for (const prev of bucket.rows) {
+        recordStaleWitness(bucket, prev);
+      }
+      bucket.rows = [row];
+      bucket.seen = new Set([sig]);
+      bucket.maxRead = read;
+    } else {
+      bucket.seen.add(sig);
+      bucket.rows.push(row);
+    }
+  } else {
+    bucket.seen.add(sig);
+    bucket.rows.push(row);
+  }
+
+  if (bucket.rows.length > MAX_PENDING_ROWS_PER_GROUP) {
+    bucket.overflowed = true;
+    bucket.rows = [];
+    bucket.seen.clear();
+    bucket.witnesses = [];
+    bucket.witnessContentKeys.clear();
+  }
+};
+
+const mergeFreshBuckets = (target: FreshRowBucket, source: FreshRowBucket): void => {
+  if (target.overflowed) return;
+  if (source.overflowed) {
+    target.overflowed = true;
+    target.rows = [];
+    target.seen.clear();
+    target.witnesses = [];
+    target.witnessContentKeys.clear();
+    return;
+  }
+  for (const w of source.witnesses) {
+    addRowToFreshBucket(target, w);
+  }
+  for (const r of source.rows) {
+    addRowToFreshBucket(target, r);
+  }
+};
+
+/**
  * Create a streaming hop-event inferer that processes TfL arrivals polls
  * incrementally with bounded memory per active vehicle.
  */
@@ -298,55 +506,45 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     if (t > maxTs) maxTs = t;
   };
 
-  /** Rows of one vehicle that share a source timestamp, gathered across polls until that timestamp advances. */
-  interface PendingTimestampGroup {
+  interface PendingLocationGroup {
     t: number;
     lineId: string;
     vehicleId: string;
-    rows: ArrivalRow[];
-    seenRowKeys: Set<string>;
+    bucket: FreshRowBucket;
+    poisoned: boolean;
+    resetAfter: boolean;
   }
 
-  const createPendingGroup = (
-    t: number,
-    lineId: string,
-    vehicleId: string,
-    rows: ArrivalRow[],
-  ): PendingTimestampGroup => {
-    const group: PendingTimestampGroup = {
-      t,
-      lineId,
-      vehicleId,
-      rows: [],
-      seenRowKeys: new Set(),
-    };
-    appendUniqueRows(group, rows);
-    return group;
-  };
+  interface LocationPendingBuffer {
+    groups: Map<number, PendingLocationGroup>;
+    maxSeenTs: number | null;
+    committedTs: number | null;
+    lastBackwardsTs: number | null;
+  }
 
-  const appendUniqueRows = (group: PendingTimestampGroup, rows: ArrivalRow[]): void => {
-    for (const row of rows) {
-      const sig = rowSignature(row);
-      if (group.seenRowKeys.has(sig)) continue;
-      group.seenRowKeys.add(sig);
-      group.rows.push(row);
-    }
-  };
+  interface ArrivalOnlyCluster {
+    minTs: number;
+    maxTs: number;
+    lineId: string;
+    vehicleId: string;
+    stopBuckets: Map<string, FreshRowBucket>;
+    unresolvedRows: ArrivalRow[];
+    unresolvedSeen: Set<string>;
+    overflowed: boolean;
+    resetAfter: boolean;
+  }
 
-  const pendingLocation = new Map<string, PendingTimestampGroup>();
-  const pendingArrivalOnly = new Map<string, PendingTimestampGroup>();
+  interface ArrivalOnlyPendingBuffer {
+    clusters: ArrivalOnlyCluster[];
+    maxSeenTs: number | null;
+    committedTs: number | null;
+    lastBackwardsTs: number | null;
+  }
 
-  const processLocationVehicle = (
-    key: string,
-    lineId: string,
-    vehicleId: string,
-    rows: ArrivalRow[],
-    pollFallbackTs: number | null,
-  ): void => {
-    const topo = topologyMap.get(lineId);
-    const resolver = getResolver(lineId);
-    if (!topo || !resolver) return;
+  const pendingLocation = new Map<string, LocationPendingBuffer>();
+  const pendingArrivalOnly = new Map<string, ArrivalOnlyPendingBuffer>();
 
+  const getOrCreateLocationState = (key: string): LocationVehicleState => {
     let state = locStates.get(key);
     if (!state) {
       state = {
@@ -361,6 +559,177 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
       };
       locStates.set(key, state);
     }
+    return state;
+  };
+
+  const getOrCreateLocationBuffer = (key: string): LocationPendingBuffer => {
+    let buf = pendingLocation.get(key);
+    if (!buf) {
+      buf = {
+        groups: new Map(),
+        maxSeenTs: null,
+        committedTs: null,
+        lastBackwardsTs: null,
+      };
+      pendingLocation.set(key, buf);
+    }
+    return buf;
+  };
+
+  const getOrCreateArrivalOnlyState = (key: string): ArrivalOnlyVehicleState => {
+    let state = arrStates.get(key);
+    if (!state) {
+      state = {
+        prevTs: null,
+        prevObsValid: false,
+        prevDirection: null,
+        prevDestinationId: null,
+        direction: null,
+        destinationId: null,
+        prevStops: new Map(),
+        lastArrival: null,
+      };
+      arrStates.set(key, state);
+    }
+    return state;
+  };
+
+  const getOrCreateArrivalOnlyBuffer = (key: string): ArrivalOnlyPendingBuffer => {
+    let buf = pendingArrivalOnly.get(key);
+    if (!buf) {
+      buf = {
+        clusters: [],
+        maxSeenTs: null,
+        committedTs: null,
+        lastBackwardsTs: null,
+      };
+      pendingArrivalOnly.set(key, buf);
+    }
+    return buf;
+  };
+
+  const latestLocationGroup = (buf: LocationPendingBuffer): PendingLocationGroup | null => {
+    let best: PendingLocationGroup | null = null;
+    for (const g of buf.groups.values()) {
+      if (best === null || g.t > best.t) best = g;
+    }
+    return best;
+  };
+
+  const addRowsToArrivalCluster = (
+    cluster: ArrivalOnlyCluster,
+    rows: readonly ArrivalRow[],
+    topo: LineTopology,
+  ): void => {
+    if (cluster.overflowed) return;
+    let totalRows = cluster.unresolvedRows.length;
+    for (const b of cluster.stopBuckets.values()) {
+      totalRows += b.rows.length;
+    }
+
+    for (const row of rows) {
+      const stopId = normField(row.naptanId);
+      if (!stopId || !topo.stations.has(stopId)) {
+        const sig = rowSignature(row);
+        if (cluster.unresolvedSeen.has(sig)) continue;
+        cluster.unresolvedSeen.add(sig);
+        cluster.unresolvedRows.push(row);
+        totalRows += 1;
+      } else {
+        let bucket = cluster.stopBuckets.get(stopId);
+        if (!bucket) {
+          bucket = createFreshRowBucket();
+          cluster.stopBuckets.set(stopId, bucket);
+        }
+        const before = bucket.rows.length;
+        addRowToFreshBucket(bucket, row);
+        if (bucket.overflowed) {
+          cluster.overflowed = true;
+          cluster.stopBuckets.clear();
+          cluster.unresolvedRows = [];
+          cluster.unresolvedSeen.clear();
+          return;
+        }
+        totalRows += bucket.rows.length - before;
+      }
+
+      if (totalRows > MAX_PENDING_ROWS_PER_GROUP) {
+        cluster.overflowed = true;
+        cluster.stopBuckets.clear();
+        cluster.unresolvedRows = [];
+        cluster.unresolvedSeen.clear();
+        return;
+      }
+    }
+  };
+
+  const mergeArrivalClusters = (
+    target: ArrivalOnlyCluster,
+    source: ArrivalOnlyCluster,
+  ): void => {
+    target.minTs = Math.min(target.minTs, source.minTs);
+    target.maxTs = Math.max(target.maxTs, source.maxTs);
+    target.resetAfter = target.resetAfter || source.resetAfter;
+    if (target.overflowed) return;
+    if (source.overflowed) {
+      target.overflowed = true;
+      target.stopBuckets.clear();
+      target.unresolvedRows = [];
+      target.unresolvedSeen.clear();
+      return;
+    }
+    for (const [stopId, srcBucket] of source.stopBuckets.entries()) {
+      let dstBucket = target.stopBuckets.get(stopId);
+      if (!dstBucket) {
+        dstBucket = createFreshRowBucket();
+        target.stopBuckets.set(stopId, dstBucket);
+      }
+      mergeFreshBuckets(dstBucket, srcBucket);
+      if (dstBucket.overflowed) {
+        target.overflowed = true;
+        target.stopBuckets.clear();
+        target.unresolvedRows = [];
+        target.unresolvedSeen.clear();
+        return;
+      }
+    }
+    for (const row of source.unresolvedRows) {
+      const sig = rowSignature(row);
+      if (target.unresolvedSeen.has(sig)) continue;
+      target.unresolvedSeen.add(sig);
+      target.unresolvedRows.push(row);
+    }
+    let totalRows = target.unresolvedRows.length;
+    for (const b of target.stopBuckets.values()) totalRows += b.rows.length;
+    if (totalRows > MAX_PENDING_ROWS_PER_GROUP) {
+      target.overflowed = true;
+      target.stopBuckets.clear();
+      target.unresolvedRows = [];
+      target.unresolvedSeen.clear();
+    }
+  };
+
+  const collectArrivalClusterRows = (cluster: ArrivalOnlyCluster): ArrivalRow[] => {
+    const out: ArrivalRow[] = [];
+    for (const bucket of cluster.stopBuckets.values()) {
+      for (const r of bucket.rows) out.push(r);
+    }
+    for (const r of cluster.unresolvedRows) out.push(r);
+    return out;
+  };
+
+  const processLocationVehicle = (
+    key: string,
+    lineId: string,
+    vehicleId: string,
+    rows: ArrivalRow[],
+    pollFallbackTs: number | null,
+  ): void => {
+    const topo = topologyMap.get(lineId);
+    const resolver = getResolver(lineId);
+    if (!topo || !resolver) return;
+
+    const state = getOrCreateLocationState(key);
 
     rows = freshestRows(rows);
 
@@ -470,7 +839,7 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
       if (t < state.prevTs) {
         rejections['backwards-timestamp'] += 1;
         resetLocationTransition(state);
-        state.prevTs = t;
+        // Never roll state.prevTs backwards.
         return;
       }
       if (t - state.prevTs > maxGapSec) {
@@ -671,20 +1040,7 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     const topo = topologyMap.get(lineId);
     if (!topo) return;
 
-    let state = arrStates.get(key);
-    if (!state) {
-      state = {
-        prevTs: null,
-        prevObsValid: false,
-        prevDirection: null,
-        prevDestinationId: null,
-        direction: null,
-        destinationId: null,
-        prevStops: new Map(),
-        lastArrival: null,
-      };
-      arrStates.set(key, state);
-    }
+    const state = getOrCreateArrivalOnlyState(key);
 
     const seenStops = new Set<string>();
     const rowsByStop = new Map<string, ArrivalRow[]>();
@@ -807,7 +1163,7 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
       if (t < prevTs) {
         rejections['backwards-timestamp'] += 1;
         resetArrivalOnlyTransition(state);
-        state.prevTs = t;
+        // Never roll state.prevTs backwards.
         return;
       }
       if (t - prevTs > maxGapSec) {
@@ -894,6 +1250,85 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     state.prevStops = currentStops;
   };
 
+  const flushLocationGroup = (
+    key: string,
+    buf: LocationPendingBuffer,
+    group: PendingLocationGroup,
+    state: LocationVehicleState,
+  ): void => {
+    if (group.poisoned || group.bucket.overflowed) {
+      if (group.bucket.overflowed && !group.poisoned) {
+        rejections['ambiguous-id'] += 1;
+      }
+      resetLocationTransition(state);
+      state.prevTs = state.prevTs === null ? group.t : Math.max(state.prevTs, group.t);
+    } else {
+      processLocationVehicle(key, group.lineId, group.vehicleId, group.bucket.rows, group.t);
+    }
+    buf.committedTs = buf.committedTs === null ? group.t : Math.max(buf.committedTs, group.t);
+    if (group.resetAfter) {
+      resetLocationTransition(state);
+    }
+  };
+
+  const evictLocationBuffer = (
+    key: string,
+    buf: LocationPendingBuffer,
+    state: LocationVehicleState,
+    flushAll: boolean,
+  ): void => {
+    const sorted = [...buf.groups.keys()].sort((a, b) => a - b);
+    for (const t of sorted) {
+      if (!flushAll && buf.maxSeenTs !== null && buf.maxSeenTs - t <= maxGapSec) {
+        break;
+      }
+      const group = buf.groups.get(t)!;
+      buf.groups.delete(t);
+      flushLocationGroup(key, buf, group, state);
+    }
+  };
+
+  const flushArrivalCluster = (
+    key: string,
+    buf: ArrivalOnlyPendingBuffer,
+    cluster: ArrivalOnlyCluster,
+    state: ArrivalOnlyVehicleState,
+  ): void => {
+    if (cluster.overflowed) {
+      rejections['ambiguous-id'] += 1;
+      resetArrivalOnlyTransition(state);
+      state.prevTs = state.prevTs === null ? cluster.maxTs : Math.max(state.prevTs, cluster.maxTs);
+    } else {
+      processArrivalOnlyVehicle(
+        key,
+        cluster.lineId,
+        cluster.vehicleId,
+        collectArrivalClusterRows(cluster),
+        cluster.maxTs,
+      );
+    }
+    buf.committedTs =
+      buf.committedTs === null ? cluster.maxTs : Math.max(buf.committedTs, cluster.maxTs);
+    if (cluster.resetAfter) {
+      resetArrivalOnlyTransition(state);
+    }
+  };
+
+  const evictArrivalOnlyBuffer = (
+    key: string,
+    buf: ArrivalOnlyPendingBuffer,
+    state: ArrivalOnlyVehicleState,
+    flushAll: boolean,
+  ): void => {
+    while (buf.clusters.length > 0) {
+      const first = buf.clusters[0];
+      if (!flushAll && buf.maxSeenTs !== null && buf.maxSeenTs - first.maxTs <= maxGapSec) {
+        break;
+      }
+      buf.clusters.shift();
+      flushArrivalCluster(key, buf, first, state);
+    }
+  };
 
   const ingestLocationVehicle = (
     key: string,
@@ -902,22 +1337,11 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     rows: ArrivalRow[],
     pollFallbackTs: number | null,
   ): void => {
-    if (!topologyMap.get(lineId) || !getResolver(lineId)) return;
+    const resolver = getResolver(lineId);
+    if (!topologyMap.get(lineId) || !resolver) return;
 
-    let state = locStates.get(key);
-    if (!state) {
-      state = {
-        prevTs: null,
-        prevObs: null,
-        direction: null,
-        destinationId: null,
-        lastAt: null,
-        arrivedAt: null,
-        dep: null,
-        lastAway: null,
-      };
-      locStates.set(key, state);
-    }
+    const state = getOrCreateLocationState(key);
+    const buf = getOrCreateLocationBuffer(key);
 
     const retained = freshestRows(rows);
     const untimedRows: ArrivalRow[] = [];
@@ -938,13 +1362,22 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     }
 
     if (untimedRows.length > 0) {
-      // Untimed rows do not establish that the vehicle's timestamp has advanced,
-      // so never commit an open pending group on their behalf. Still check
-      // within-poll conflicts and drop the pending group if a conflict occurs.
-      const beforeAmbig = rejections['ambiguous-id'];
-      processLocationVehicle(key, lineId, vehicleId, untimedRows, null);
-      if (rejections['ambiguous-id'] > beforeAmbig) {
-        pendingLocation.delete(key);
+      // Check consistency across ALL retained rows in this poll (timed + untimed)
+      // so untimed contradictions can never bypass timed rows, while purely
+      // untimed polls never advance or commit open pending groups.
+      if (hasLocationConsistencyConflict(retained, resolver)) {
+        rejections['ambiguous-id'] += 1;
+        for (const t of byTs.keys()) {
+          const existing = buf.groups.get(t);
+          if (existing) existing.poisoned = true;
+        }
+        const latest = latestLocationGroup(buf);
+        if (latest) {
+          latest.resetAfter = true;
+        } else {
+          resetLocationTransition(state);
+        }
+        return;
       }
       if (byTs.size === 0) return;
     }
@@ -954,37 +1387,62 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
       const tsRows = byTs.get(t)!;
       if (pollFallbackTs === null) recordTimestamp(t);
 
-      const pending = pendingLocation.get(key);
-      if (pending && t === pending.t) {
-        appendUniqueRows(pending, tsRows);
-        continue;
-      }
-      if (pending && t > pending.t) {
-        pendingLocation.delete(key);
-        processLocationVehicle(key, pending.lineId, pending.vehicleId, pending.rows, pending.t);
-      } else if (pending && t < pending.t) {
-        // A backwards timestamp does not prove the open group is complete;
-        // discard the uncommitted group rather than emitting a false event.
-        pendingLocation.delete(key);
-        rejections['backwards-timestamp'] += 1;
-        resetLocationTransition(state);
-        state.prevTs = t;
+      // Strictly monotonic finalized watermark: never roll prevTs/committedTs backwards.
+      if (buf.committedTs !== null && t <= buf.committedTs) {
+        if (t !== buf.lastBackwardsTs) {
+          rejections['backwards-timestamp'] += 1;
+          buf.lastBackwardsTs = t;
+        }
+        const latest = latestLocationGroup(buf);
+        if (latest) {
+          latest.resetAfter = true;
+        } else {
+          resetLocationTransition(state);
+        }
         continue;
       }
 
-      if (state.prevTs !== null && t < state.prevTs) {
-        rejections['backwards-timestamp'] += 1;
-        resetLocationTransition(state);
-        state.prevTs = t;
-        continue;
-      }
-      // A backwards timestamp discards its observation and leaves no previous
-      // observation, so repeats of that discarded timestamp stay ignored.
-      if (state.prevTs !== null && t === state.prevTs && state.prevObs === null) {
+      const existing = buf.groups.get(t);
+      if (existing) {
+        for (const r of tsRows) addRowToFreshBucket(existing.bucket, r);
+        if (buf.maxSeenTs !== null && t < buf.maxSeenTs) {
+          const latest = latestLocationGroup(buf);
+          if (latest) latest.resetAfter = true;
+        }
         continue;
       }
 
-      pendingLocation.set(key, createPendingGroup(t, lineId, vehicleId, tsRows));
+      if (buf.maxSeenTs !== null && t < buf.maxSeenTs) {
+        // Backwards timestamp relative to maxSeenTs: keep open pending groups
+        // intact so completed transitions and later same-timestamp conflicts
+        // still reconcile cleanly, while resetting transitions after the latest
+        // open group so no new hop can span the backwards anomaly.
+        if (t !== buf.lastBackwardsTs) {
+          rejections['backwards-timestamp'] += 1;
+          buf.lastBackwardsTs = t;
+        }
+        const latest = latestLocationGroup(buf);
+        if (latest) {
+          latest.resetAfter = true;
+        } else {
+          resetLocationTransition(state);
+        }
+        continue;
+      }
+
+      buf.maxSeenTs = t;
+      buf.lastBackwardsTs = null;
+      const group: PendingLocationGroup = {
+        t,
+        lineId,
+        vehicleId,
+        bucket: createFreshRowBucket(),
+        poisoned: false,
+        resetAfter: false,
+      };
+      for (const r of tsRows) addRowToFreshBucket(group.bucket, r);
+      buf.groups.set(t, group);
+      evictLocationBuffer(key, buf, state, false);
     }
   };
 
@@ -998,20 +1456,8 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     const topo = topologyMap.get(lineId);
     if (!topo) return;
 
-    let state = arrStates.get(key);
-    if (!state) {
-      state = {
-        prevTs: null,
-        prevObsValid: false,
-        prevDirection: null,
-        prevDestinationId: null,
-        direction: null,
-        destinationId: null,
-        prevStops: new Map(),
-        lastArrival: null,
-      };
-      arrStates.set(key, state);
-    }
+    const state = getOrCreateArrivalOnlyState(key);
+    const buf = getOrCreateArrivalOnlyBuffer(key);
 
     // Retain per-stop freshest rows so stale duplicates never influence batch
     // timestamps or poison reconciliation, while keeping unresolved rows for
@@ -1033,98 +1479,131 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     }
 
     const retainedResolved: ArrivalRow[] = [];
-    let sourceTs: number | null = null;
     for (const stopRows of rowsByStop.values()) {
       for (const row of freshestRows(stopRows)) {
         retainedResolved.push(row);
-        const rowTs = parseIsoSec(row.timestamp);
-        if (rowTs !== null && (sourceTs === null || rowTs > sourceTs)) {
-          sourceTs = rowTs;
-        }
-      }
-    }
-    if (sourceTs === null && rowsByStop.size === 0) {
-      for (const row of unresolvedRows) {
-        const rowTs = parseIsoSec(row.timestamp);
-        if (rowTs !== null && (sourceTs === null || rowTs > sourceTs)) {
-          sourceTs = rowTs;
-        }
       }
     }
 
-    const t = sourceTs ?? pollFallbackTs;
-    if (t === null) {
-      // Untimed rows do not establish that the vehicle's timestamp has advanced;
-      // check within-poll conflicts without committing an open pending group.
+    const retainedAll = [...retainedResolved, ...unresolvedRows];
+
+    // Compute the poll's source-timestamp interval across ALL retained rows
+    // (both resolved and unresolved) so timed unresolved evidence is never lost
+    // when resolved rows lack timestamps.
+    let pollMinTs: number | null = null;
+    let pollMaxTs: number | null = null;
+    for (const row of retainedAll) {
+      const rowTs = parseIsoSec(row.timestamp) ?? pollFallbackTs;
+      if (rowTs !== null) {
+        if (pollMinTs === null || rowTs < pollMinTs) pollMinTs = rowTs;
+        if (pollMaxTs === null || rowTs > pollMaxTs) pollMaxTs = rowTs;
+      }
+    }
+
+    if (pollMinTs === null || pollMaxTs === null) {
+      // Purely untimed poll: check within-poll conflicts without committing open clusters.
       const beforeAmbig = rejections['ambiguous-id'];
       processArrivalOnlyVehicle(key, lineId, vehicleId, rows, null);
       if (rejections['ambiguous-id'] > beforeAmbig) {
-        pendingArrivalOnly.delete(key);
+        const latest = buf.clusters[buf.clusters.length - 1];
+        if (latest) {
+          latest.resetAfter = true;
+        } else {
+          resetArrivalOnlyTransition(state);
+        }
       }
       return;
     }
-    if (pollFallbackTs === null) recordTimestamp(t);
 
-    const retainedAll = [...retainedResolved, ...unresolvedRows];
-    const pending = pendingArrivalOnly.get(key);
-    if (pending && t === pending.t) {
-      appendUniqueRows(pending, retainedAll);
-      return;
+    if (pollFallbackTs === null) {
+      recordTimestamp(pollMinTs);
+      recordTimestamp(pollMaxTs);
     }
-    if (pending && t > pending.t) {
-      // Reconcile any retained rows from this mixed-timestamp poll that belong
-      // to the pending source timestamp before committing it.
-      const pendingTs = pending.t;
-      const matchingPendingRows = retainedAll.filter(
-        (row) => (parseIsoSec(row.timestamp) ?? pollFallbackTs) === pendingTs,
-      );
-      if (matchingPendingRows.length > 0) {
-        appendUniqueRows(pending, matchingPendingRows);
-      }
-      pendingArrivalOnly.delete(key);
-      processArrivalOnlyVehicle(key, pending.lineId, pending.vehicleId, pending.rows, pending.t);
 
-      // Keep all resolved stop rows in the new group so stops still present in
-      // this poll do not falsely disappear, while avoiding double-counting
-      // unresolved rows already reconciled into the flushed group.
-      const nextGroupRows = [
-        ...retainedResolved,
-        ...unresolvedRows.filter(
-          (row) => (parseIsoSec(row.timestamp) ?? pollFallbackTs) !== pendingTs,
-        ),
-      ];
-      if (state.prevTs !== null && t < state.prevTs) {
+    // Strictly monotonic finalized watermark: never roll prevTs/committedTs backwards.
+    if (buf.committedTs !== null && pollMinTs <= buf.committedTs) {
+      if (pollMaxTs !== buf.lastBackwardsTs) {
         rejections['backwards-timestamp'] += 1;
+        buf.lastBackwardsTs = pollMaxTs;
+      }
+      const latest = buf.clusters[buf.clusters.length - 1];
+      if (latest) {
+        latest.resetAfter = true;
+      } else {
         resetArrivalOnlyTransition(state);
-        state.prevTs = t;
-        return;
       }
-      if (state.prevTs !== null && t === state.prevTs && !state.prevObsValid) {
-        return;
-      }
-      pendingArrivalOnly.set(key, createPendingGroup(t, lineId, vehicleId, nextGroupRows));
-      return;
-    } else if (pending && t < pending.t) {
-      // Backwards timestamp: discard the uncommitted pending group without
-      // emitting an irrevocable event.
-      pendingArrivalOnly.delete(key);
-      rejections['backwards-timestamp'] += 1;
-      resetArrivalOnlyTransition(state);
-      state.prevTs = t;
       return;
     }
 
-    if (state.prevTs !== null && t < state.prevTs) {
-      rejections['backwards-timestamp'] += 1;
-      resetArrivalOnlyTransition(state);
-      state.prevTs = t;
-      return;
+    // Merge overlapping timestamp intervals across polls so split mixed-timestamp
+    // observations reconcile stop presence and route metadata identically in any order.
+    let firstOverlap = -1;
+    let lastOverlap = -1;
+    for (let i = 0; i < buf.clusters.length; i += 1) {
+      const c = buf.clusters[i];
+      if (pollMinTs <= c.maxTs && pollMaxTs >= c.minTs) {
+        if (firstOverlap === -1) firstOverlap = i;
+        lastOverlap = i;
+      }
     }
-    if (state.prevTs !== null && t === state.prevTs && !state.prevObsValid) {
+
+    if (firstOverlap !== -1) {
+      const merged = buf.clusters[firstOverlap];
+      merged.minTs = Math.min(merged.minTs, pollMinTs);
+      merged.maxTs = Math.max(merged.maxTs, pollMaxTs);
+      for (let i = firstOverlap + 1; i <= lastOverlap; i += 1) {
+        mergeArrivalClusters(merged, buf.clusters[i]);
+      }
+      if (lastOverlap > firstOverlap) {
+        buf.clusters.splice(firstOverlap + 1, lastOverlap - firstOverlap);
+      }
+      addRowsToArrivalCluster(merged, retainedAll, topo);
+
+      if (buf.maxSeenTs === null || merged.maxTs > buf.maxSeenTs) {
+        buf.maxSeenTs = merged.maxTs;
+        buf.lastBackwardsTs = null;
+        evictArrivalOnlyBuffer(key, buf, state, false);
+      } else if (firstOverlap < buf.clusters.length - 1) {
+        // Overlapped an older cluster behind maxSeenTs: keep the newer cluster
+        // intact while resetting transitions after it.
+        buf.clusters[buf.clusters.length - 1].resetAfter = true;
+      }
       return;
     }
 
-    pendingArrivalOnly.set(key, createPendingGroup(t, lineId, vehicleId, retainedAll));
+    if (buf.maxSeenTs !== null && pollMaxTs < buf.maxSeenTs) {
+      // Disjoint backwards poll: keep open clusters intact so completed hops and
+      // later same-timestamp conflicts still reconcile, while resetting after
+      // the latest open cluster.
+      if (pollMaxTs !== buf.lastBackwardsTs) {
+        rejections['backwards-timestamp'] += 1;
+        buf.lastBackwardsTs = pollMaxTs;
+      }
+      const latest = buf.clusters[buf.clusters.length - 1];
+      if (latest) {
+        latest.resetAfter = true;
+      } else {
+        resetArrivalOnlyTransition(state);
+      }
+      return;
+    }
+
+    buf.maxSeenTs = pollMaxTs;
+    buf.lastBackwardsTs = null;
+    const cluster: ArrivalOnlyCluster = {
+      minTs: pollMinTs,
+      maxTs: pollMaxTs,
+      lineId,
+      vehicleId,
+      stopBuckets: new Map(),
+      unresolvedRows: [],
+      unresolvedSeen: new Set(),
+      overflowed: false,
+      resetAfter: false,
+    };
+    addRowsToArrivalCluster(cluster, retainedAll, topo);
+    buf.clusters.push(cluster);
+    evictArrivalOnlyBuffer(key, buf, state, false);
   };
 
   return {
@@ -1170,12 +1649,14 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     },
 
     finish(): InferHopEventsResult {
-      for (const [key, pending] of pendingLocation.entries()) {
-        processLocationVehicle(key, pending.lineId, pending.vehicleId, pending.rows, pending.t);
+      for (const [key, buf] of pendingLocation.entries()) {
+        const state = getOrCreateLocationState(key);
+        evictLocationBuffer(key, buf, state, true);
       }
       pendingLocation.clear();
-      for (const [key, pending] of pendingArrivalOnly.entries()) {
-        processArrivalOnlyVehicle(key, pending.lineId, pending.vehicleId, pending.rows, pending.t);
+      for (const [key, buf] of pendingArrivalOnly.entries()) {
+        const state = getOrCreateArrivalOnlyState(key);
+        evictArrivalOnlyBuffer(key, buf, state, true);
       }
       pendingArrivalOnly.clear();
       return {
