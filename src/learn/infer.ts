@@ -115,6 +115,25 @@ const resetArrivalOnlyTransition = (state: ArrivalOnlyVehicleState): void => {
   state.lastArrival = null;
 };
 
+const resolvedLocationKey = (obs: ResolvedLocationObs): string => {
+  if (obs.state === 'at') return `at:${obs.stationId}`;
+  if (obs.phase === 'departed') return `dep:${obs.stationId}`;
+  if (obs.phase === 'approaching') return `app:${obs.stationId}`;
+  return `bet:${obs.pairs.map(([a, b]) => `${a}/${b}`).join(',')}`;
+};
+
+const rowSignature = (row: ArrivalRow): string =>
+  [
+    normField(row.naptanId),
+    normField(row.currentLocation),
+    normField(row.direction),
+    normField(row.destinationNaptanId),
+    normField(row.expectedArrival),
+    normField(row.timestamp),
+    normField(row.timing?.read),
+    normField(row.read),
+  ].join('\0');
+
 const canAwaySupportArrivalAt = (
   away: AwayObservation,
   stationId: string,
@@ -285,7 +304,34 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     lineId: string;
     vehicleId: string;
     rows: ArrivalRow[];
+    seenRowKeys: Set<string>;
   }
+
+  const createPendingGroup = (
+    t: number,
+    lineId: string,
+    vehicleId: string,
+    rows: ArrivalRow[],
+  ): PendingTimestampGroup => {
+    const group: PendingTimestampGroup = {
+      t,
+      lineId,
+      vehicleId,
+      rows: [],
+      seenRowKeys: new Set(),
+    };
+    appendUniqueRows(group, rows);
+    return group;
+  };
+
+  const appendUniqueRows = (group: PendingTimestampGroup, rows: ArrivalRow[]): void => {
+    for (const row of rows) {
+      const sig = rowSignature(row);
+      if (group.seenRowKeys.has(sig)) continue;
+      group.seenRowKeys.add(sig);
+      group.rows.push(row);
+    }
+  };
 
   const pendingLocation = new Map<string, PendingTimestampGroup>();
   const pendingArrivalOnly = new Map<string, PendingTimestampGroup>();
@@ -324,6 +370,8 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     // alongside matching "At <Station>" rows, but reject any mix of "At Platform"
     // with an "away" location or a different station.
     let locationText: string | null = null;
+    let resolvedNamed: ReturnType<typeof resolveLocationObs> | null = null;
+    let resolvedNamedKey: string | null = null;
     let hasAtPlatformRow = false;
     let atPlatformNaptanId: string | null = null;
     let direction: string | null = null;
@@ -335,7 +383,7 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
       if (/^At\s+Platform$/i.test(loc)) {
         hasAtPlatformRow = true;
         const stopId = normField(row.naptanId);
-        if (stopId && topo.stations.has(stopId)) {
+        if (stopId) {
           if (atPlatformNaptanId === null) {
             atPlatformNaptanId = stopId;
           } else if (atPlatformNaptanId !== stopId) {
@@ -344,12 +392,31 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
             return;
           }
         }
-      } else if (locationText === null) {
-        locationText = loc;
-      } else if (loc !== locationText) {
-        rejections['ambiguous-id'] += 1;
-        resetLocationTransition(state);
-        return;
+      } else {
+        const rowResolved = resolveLocationObs(loc, false, null, resolver);
+        const rowKey = rowResolved.ok ? resolvedLocationKey(rowResolved.obs) : null;
+        if (resolvedNamed === null) {
+          locationText = loc;
+          resolvedNamed = rowResolved;
+          resolvedNamedKey = rowKey;
+        } else if (
+          rowKey !== null &&
+          resolvedNamedKey !== null &&
+          rowKey === resolvedNamedKey
+        ) {
+          // Equivalent resolved locations (e.g. "At X" vs "At X Platform 1",
+          // or "Between A and B" vs "Between B and A") agree.
+        } else if (
+          rowKey === null &&
+          resolvedNamedKey === null &&
+          loc === locationText
+        ) {
+          // Identical unparseable/unresolved strings agree.
+        } else {
+          rejections['ambiguous-id'] += 1;
+          resetLocationTransition(state);
+          return;
+        }
       }
 
       const dir = normField(row.direction);
@@ -429,12 +496,10 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     if (direction !== null) state.direction = direction;
     if (destinationId !== null) state.destinationId = destinationId;
 
-    const resolved = resolveLocationObs(
-      locationText,
-      hasAtPlatformRow,
-      atPlatformNaptanId,
-      resolver,
-    );
+    const resolved =
+      locationText === null && atPlatformNaptanId !== null && !topo.stations.has(atPlatformNaptanId)
+        ? ({ ok: false, reason: 'unresolved-station' } as const)
+        : resolveLocationObs(locationText, hasAtPlatformRow, atPlatformNaptanId, resolver);
     if (!resolved.ok) {
       rejections[resolved.reason] += 1;
       resetLocationTransition(state);
@@ -830,59 +895,6 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
   };
 
 
-  const locationBatchTimestamp = (
-    rows: ArrivalRow[],
-    pollFallbackTs: number | null,
-  ): number | null => {
-    let sourceTs: number | null = null;
-    for (const row of freshestRows(rows)) {
-      const rowTs = parseIsoSec(row.timestamp);
-      if (rowTs !== null && (sourceTs === null || rowTs > sourceTs)) {
-        sourceTs = rowTs;
-      }
-    }
-    return sourceTs ?? pollFallbackTs;
-  };
-
-  const arrivalOnlyBatchTimestamp = (
-    lineId: string,
-    rows: ArrivalRow[],
-    pollFallbackTs: number | null,
-  ): number | null => {
-    const topo = topologyMap.get(lineId);
-    if (!topo) return null;
-    const rowsByStop = new Map<string, ArrivalRow[]>();
-    for (const row of rows) {
-      const stopId = normField(row.naptanId);
-      if (!stopId || !topo.stations.has(stopId)) continue;
-      let stopRows = rowsByStop.get(stopId);
-      if (!stopRows) {
-        stopRows = [];
-        rowsByStop.set(stopId, stopRows);
-      }
-      stopRows.push(row);
-    }
-    let sourceTs: number | null = null;
-    for (const stopRows of rowsByStop.values()) {
-      for (const row of freshestRows(stopRows)) {
-        const rowTs = parseIsoSec(row.timestamp);
-        if (rowTs !== null && (sourceTs === null || rowTs > sourceTs)) {
-          sourceTs = rowTs;
-        }
-      }
-    }
-    if (sourceTs === null && rowsByStop.size === 0) {
-      // A poll holding only unresolved stations still carries its own timestamp.
-      for (const row of rows) {
-        const rowTs = parseIsoSec(row.timestamp);
-        if (rowTs !== null && (sourceTs === null || rowTs > sourceTs)) {
-          sourceTs = rowTs;
-        }
-      }
-    }
-    return sourceTs ?? pollFallbackTs;
-  };
-
   const ingestLocationVehicle = (
     key: string,
     lineId: string,
@@ -907,50 +919,73 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
       locStates.set(key, state);
     }
 
-    const t = locationBatchTimestamp(rows, pollFallbackTs);
-    if (t === null) {
-      // Without a timestamp the rows cannot join a group, but within-poll
-      // contradictions are still checked and counted, after the open group.
-      const open = pendingLocation.get(key);
-      if (open) {
-        pendingLocation.delete(key);
-        processLocationVehicle(key, open.lineId, open.vehicleId, open.rows, open.t);
+    const retained = freshestRows(rows);
+    const untimedRows: ArrivalRow[] = [];
+    const byTs = new Map<number, ArrivalRow[]>();
+
+    for (const row of retained) {
+      const rowTs = parseIsoSec(row.timestamp) ?? pollFallbackTs;
+      if (rowTs === null) {
+        untimedRows.push(row);
+      } else {
+        let bucket = byTs.get(rowTs);
+        if (!bucket) {
+          bucket = [];
+          byTs.set(rowTs, bucket);
+        }
+        bucket.push(row);
       }
-      processLocationVehicle(key, lineId, vehicleId, rows, null);
-      return;
-    }
-    if (pollFallbackTs === null) recordTimestamp(t);
-
-    const pending = pendingLocation.get(key);
-    if (pending && t === pending.t) {
-      pending.rows.push(...rows);
-      return;
-    }
-    if (pending && t > pending.t) {
-      pendingLocation.delete(key);
-      processLocationVehicle(key, pending.lineId, pending.vehicleId, pending.rows, pending.t);
-    } else if (pending && t < pending.t) {
-      pendingLocation.delete(key);
-      processLocationVehicle(key, pending.lineId, pending.vehicleId, pending.rows, pending.t);
-      rejections['backwards-timestamp'] += 1;
-      resetLocationTransition(state);
-      state.prevTs = t;
-      return;
     }
 
-    if (state.prevTs !== null && t < state.prevTs) {
-      rejections['backwards-timestamp'] += 1;
-      resetLocationTransition(state);
-      state.prevTs = t;
-      return;
-    }
-    // A backwards timestamp discards its observation and leaves no previous
-    // observation, so repeats of that discarded timestamp stay ignored.
-    if (state.prevTs !== null && t === state.prevTs && state.prevObs === null) {
-      return;
+    if (untimedRows.length > 0) {
+      // Untimed rows do not establish that the vehicle's timestamp has advanced,
+      // so never commit an open pending group on their behalf. Still check
+      // within-poll conflicts and drop the pending group if a conflict occurs.
+      const beforeAmbig = rejections['ambiguous-id'];
+      processLocationVehicle(key, lineId, vehicleId, untimedRows, null);
+      if (rejections['ambiguous-id'] > beforeAmbig) {
+        pendingLocation.delete(key);
+      }
+      if (byTs.size === 0) return;
     }
 
-    pendingLocation.set(key, { t, lineId, vehicleId, rows: [...rows] });
+    const sortedTs = [...byTs.keys()].sort((a, b) => a - b);
+    for (const t of sortedTs) {
+      const tsRows = byTs.get(t)!;
+      if (pollFallbackTs === null) recordTimestamp(t);
+
+      const pending = pendingLocation.get(key);
+      if (pending && t === pending.t) {
+        appendUniqueRows(pending, tsRows);
+        continue;
+      }
+      if (pending && t > pending.t) {
+        pendingLocation.delete(key);
+        processLocationVehicle(key, pending.lineId, pending.vehicleId, pending.rows, pending.t);
+      } else if (pending && t < pending.t) {
+        // A backwards timestamp does not prove the open group is complete;
+        // discard the uncommitted group rather than emitting a false event.
+        pendingLocation.delete(key);
+        rejections['backwards-timestamp'] += 1;
+        resetLocationTransition(state);
+        state.prevTs = t;
+        continue;
+      }
+
+      if (state.prevTs !== null && t < state.prevTs) {
+        rejections['backwards-timestamp'] += 1;
+        resetLocationTransition(state);
+        state.prevTs = t;
+        continue;
+      }
+      // A backwards timestamp discards its observation and leaves no previous
+      // observation, so repeats of that discarded timestamp stay ignored.
+      if (state.prevTs !== null && t === state.prevTs && state.prevObs === null) {
+        continue;
+      }
+
+      pendingLocation.set(key, createPendingGroup(t, lineId, vehicleId, tsRows));
+    }
   };
 
   const ingestArrivalOnlyVehicle = (
@@ -960,7 +995,8 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     rows: ArrivalRow[],
     pollFallbackTs: number | null,
   ): void => {
-    if (!topologyMap.get(lineId)) return;
+    const topo = topologyMap.get(lineId);
+    if (!topo) return;
 
     let state = arrStates.get(key);
     if (!state) {
@@ -977,29 +1013,101 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
       arrStates.set(key, state);
     }
 
-    const t = arrivalOnlyBatchTimestamp(lineId, rows, pollFallbackTs);
-    if (t === null) {
-      const open = pendingArrivalOnly.get(key);
-      if (open) {
-        pendingArrivalOnly.delete(key);
-        processArrivalOnlyVehicle(key, open.lineId, open.vehicleId, open.rows, open.t);
+    // Retain per-stop freshest rows so stale duplicates never influence batch
+    // timestamps or poison reconciliation, while keeping unresolved rows for
+    // route consistency checks.
+    const rowsByStop = new Map<string, ArrivalRow[]>();
+    const unresolvedRows: ArrivalRow[] = [];
+    for (const row of rows) {
+      const stopId = normField(row.naptanId);
+      if (!stopId || !topo.stations.has(stopId)) {
+        unresolvedRows.push(row);
+        continue;
       }
+      let stopRows = rowsByStop.get(stopId);
+      if (!stopRows) {
+        stopRows = [];
+        rowsByStop.set(stopId, stopRows);
+      }
+      stopRows.push(row);
+    }
+
+    const retainedResolved: ArrivalRow[] = [];
+    let sourceTs: number | null = null;
+    for (const stopRows of rowsByStop.values()) {
+      for (const row of freshestRows(stopRows)) {
+        retainedResolved.push(row);
+        const rowTs = parseIsoSec(row.timestamp);
+        if (rowTs !== null && (sourceTs === null || rowTs > sourceTs)) {
+          sourceTs = rowTs;
+        }
+      }
+    }
+    if (sourceTs === null && rowsByStop.size === 0) {
+      for (const row of unresolvedRows) {
+        const rowTs = parseIsoSec(row.timestamp);
+        if (rowTs !== null && (sourceTs === null || rowTs > sourceTs)) {
+          sourceTs = rowTs;
+        }
+      }
+    }
+
+    const t = sourceTs ?? pollFallbackTs;
+    if (t === null) {
+      // Untimed rows do not establish that the vehicle's timestamp has advanced;
+      // check within-poll conflicts without committing an open pending group.
+      const beforeAmbig = rejections['ambiguous-id'];
       processArrivalOnlyVehicle(key, lineId, vehicleId, rows, null);
+      if (rejections['ambiguous-id'] > beforeAmbig) {
+        pendingArrivalOnly.delete(key);
+      }
       return;
     }
     if (pollFallbackTs === null) recordTimestamp(t);
 
+    const retainedAll = [...retainedResolved, ...unresolvedRows];
     const pending = pendingArrivalOnly.get(key);
     if (pending && t === pending.t) {
-      pending.rows.push(...rows);
+      appendUniqueRows(pending, retainedAll);
       return;
     }
     if (pending && t > pending.t) {
+      // Reconcile any retained rows from this mixed-timestamp poll that belong
+      // to the pending source timestamp before committing it.
+      const pendingTs = pending.t;
+      const matchingPendingRows = retainedAll.filter(
+        (row) => (parseIsoSec(row.timestamp) ?? pollFallbackTs) === pendingTs,
+      );
+      if (matchingPendingRows.length > 0) {
+        appendUniqueRows(pending, matchingPendingRows);
+      }
       pendingArrivalOnly.delete(key);
       processArrivalOnlyVehicle(key, pending.lineId, pending.vehicleId, pending.rows, pending.t);
+
+      // Keep all resolved stop rows in the new group so stops still present in
+      // this poll do not falsely disappear, while avoiding double-counting
+      // unresolved rows already reconciled into the flushed group.
+      const nextGroupRows = [
+        ...retainedResolved,
+        ...unresolvedRows.filter(
+          (row) => (parseIsoSec(row.timestamp) ?? pollFallbackTs) !== pendingTs,
+        ),
+      ];
+      if (state.prevTs !== null && t < state.prevTs) {
+        rejections['backwards-timestamp'] += 1;
+        resetArrivalOnlyTransition(state);
+        state.prevTs = t;
+        return;
+      }
+      if (state.prevTs !== null && t === state.prevTs && !state.prevObsValid) {
+        return;
+      }
+      pendingArrivalOnly.set(key, createPendingGroup(t, lineId, vehicleId, nextGroupRows));
+      return;
     } else if (pending && t < pending.t) {
+      // Backwards timestamp: discard the uncommitted pending group without
+      // emitting an irrevocable event.
       pendingArrivalOnly.delete(key);
-      processArrivalOnlyVehicle(key, pending.lineId, pending.vehicleId, pending.rows, pending.t);
       rejections['backwards-timestamp'] += 1;
       resetArrivalOnlyTransition(state);
       state.prevTs = t;
@@ -1016,7 +1124,7 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
       return;
     }
 
-    pendingArrivalOnly.set(key, { t, lineId, vehicleId, rows: [...rows] });
+    pendingArrivalOnly.set(key, createPendingGroup(t, lineId, vehicleId, retainedAll));
   };
 
   return {
