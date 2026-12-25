@@ -42,7 +42,13 @@ interface LocationVehicleState {
   destinationId: string | null;
   lastAt: { stationId: string; t: number } | null;
   arrivedAt: { stationId: string; arrTime: number } | null;
-  dep: { stationId: string; depTime: number; depBracket: number; dwellSec?: number } | null;
+  dep: {
+    stationId: string;
+    depTime: number;
+    depBracket: number;
+    dwellSec?: number;
+    targetStationId?: string;
+  } | null;
   lastAway: number | null;
 }
 
@@ -252,6 +258,23 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
       }
     }
 
+    if (hasAtPlatformRow && locationText !== null) {
+      const platformConflict = parseCurrentLocation(locationText);
+      if (platformConflict?.state === 'away') {
+        rejections['ambiguous-id'] += 1;
+        resetLocationTransition(state);
+        return;
+      }
+      if (platformConflict?.state === 'at' && atPlatformNaptanId !== null) {
+        const namedStationId = resolver.resolve(platformConflict.stationText);
+        if (namedStationId !== null && namedStationId !== atPlatformNaptanId) {
+          rejections['ambiguous-id'] += 1;
+          resetLocationTransition(state);
+          return;
+        }
+      }
+    }
+
     const t = sourceTs ?? pollFallbackTs;
     if (t === null) return;
     if (pollFallbackTs === null) {
@@ -266,15 +289,6 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
         return;
       }
       if (t === state.prevTs) {
-        // A repeated timestamp is normally a duplicate observation, but a poll
-        // mixing bare "At Platform" with an away location is still a conflict.
-        if (hasAtPlatformRow && locationText !== null) {
-          const repeated = parseCurrentLocation(locationText);
-          if (repeated?.state === 'away') {
-            rejections['ambiguous-id'] += 1;
-            resetLocationTransition(state);
-          }
-        }
         return;
       }
       if (t - state.prevTs > maxGapSec) {
@@ -337,6 +351,11 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
       }
 
       if (state.dep !== null && state.dep.stationId !== stationId && state.lastAway !== null) {
+        if (state.dep.targetStationId !== undefined && state.dep.targetStationId !== stationId) {
+          rejections['ambiguous-id'] += 1;
+          resetLocationTransition(state);
+          return;
+        }
         const arrTime = (state.lastAway + t) / 2;
         const arrBracket = t - state.lastAway;
         const runSec = arrTime - state.dep.depTime;
@@ -393,6 +412,8 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
       resetLocationTransition(state);
     };
 
+    let indicatedTarget: string | undefined;
+
     if (parsed.phase === 'departed') {
       if (originId !== null) {
         const depStationId = resolver.resolve(parsed.stationText);
@@ -422,6 +443,7 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
           rejectAway('non-adjacent-hop');
           return;
         }
+        indicatedTarget = approachStationId;
       }
     } else if (parsed.phase === 'between') {
       // Station names may themselves contain "and" ("Elephant and Castle"), so
@@ -453,7 +475,18 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
           rejectAway('non-adjacent-hop');
           return;
         }
+        indicatedTarget = other;
       }
+    }
+
+    if (
+      indicatedTarget !== undefined &&
+      state.dep !== null &&
+      state.dep.targetStationId !== undefined &&
+      state.dep.targetStationId !== indicatedTarget
+    ) {
+      rejectAway('ambiguous-id');
+      return;
     }
 
     if (state.lastAt !== null && state.dep === null) {
@@ -471,9 +504,16 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
         depTime,
         depBracket,
         dwellSec,
+        targetStationId: indicatedTarget,
       };
       state.lastAt = null;
       state.arrivedAt = null;
+    } else if (
+      state.dep !== null &&
+      state.dep.targetStationId === undefined &&
+      indicatedTarget !== undefined
+    ) {
+      state.dep.targetStationId = indicatedTarget;
     }
     state.lastAway = t;
   };
@@ -504,6 +544,7 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     let destinationId: string | null = null;
     let sourceTs: number | null = null;
     const seenStops = new Set<string>();
+    const rowsByStop = new Map<string, ArrivalRow[]>();
     const currentStops = new Map<string, number>();
 
     for (const row of rows) {
@@ -541,9 +582,29 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
       }
 
       seenStops.add(stopId);
-      const expSec = parseIsoSec(row.expectedArrival);
-      if (expSec !== null) {
-        currentStops.set(stopId, expSec);
+      let stopRows = rowsByStop.get(stopId);
+      if (!stopRows) {
+        stopRows = [];
+        rowsByStop.set(stopId, stopRows);
+      }
+      stopRows.push(row);
+    }
+
+    for (const [stopId, stopRows] of rowsByStop.entries()) {
+      const freshStopRows = freshestRows(stopRows);
+      let resolvedExp: number | null | undefined = undefined;
+      for (const row of freshStopRows) {
+        const expSec = parseIsoSec(row.expectedArrival);
+        if (resolvedExp === undefined) {
+          resolvedExp = expSec;
+        } else if (resolvedExp !== expSec) {
+          rejections['ambiguous-id'] += 1;
+          resetArrivalOnlyTransition(state);
+          return;
+        }
+      }
+      if (resolvedExp !== undefined && resolvedExp !== null) {
+        currentStops.set(stopId, resolvedExp);
       }
     }
 

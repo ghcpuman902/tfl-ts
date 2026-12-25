@@ -269,20 +269,6 @@ const live = await client.stopPoint.search({ query: 'kings cross', modes: ['bus'
 const rows = mergeLiveResults(instant, live.matches ?? []); // same order, live-only hits appended
 ```
 
-## Learned per-hop run times
-
-`tfl-ts/meta/run-times` exports a static table of learned per-hop run and dwell percentiles (`p10`, `p50`, `p90` in seconds) inferred from recorded TfL arrivals polls, plus a `runTime(table, lineId, from, to)` lookup helper. It is a separate opt-in subpath: the main entry and `tfl-ts/meta` do not include it.
-
-```typescript
-import { RUN_TIMES, runTime } from 'tfl-ts/meta/run-times';
-
-const hop = runTime(RUN_TIMES, 'bakerloo', '940GZZLUOXC', '940GZZLUPCC');
-// hop?.run -> [p10, p50, p90] in seconds
-```
-
-Rebuild `src/generated/runTimes.ts` from raw NDJSON/JSONL polls with `pnpm exec ts-node script/buildRunTimes.ts --in <dir>`. Contains data from Transport for London. Powered by TfL Open Data.
-
-
 Search folds case, accents, `King's`/`Kings`, `&`/`and`, `St`/`Saint` and abbreviations such as `Rd`. See [docs/agent.md](docs/agent.md#stop-index-tfl-tsmetastops) for the ranking, the merge rules and how to refresh the snapshot.
 
 `client.stopPoint.get` and `getByGeoPoint` lift Direction additional properties onto the stop: `towards`, `compassPoint`, and `compassBearingDegrees`. `smsCode` is filled from the first-class field or bag `SmsCode`. Facility keys stay in `additionalProperties` as TfL strings. `parseAdditionalPropertyValue` turns a bag `value` into `null` / boolean / number / date / text (`"yes"`, `"null"`, unix ms `InstallDate`). `client.raw.stopPoint.*` is unlifted. Do not use Prediction `bearing` (vehicle heading) as the stop flag; a painted `stopLetter` of `W` is Stop W, not west.
@@ -295,6 +281,19 @@ stop.compassBearingDegrees; // 90
 ```
 
 On Circle / Hammersmith & City / Metropolitan shared track, TfL assigns `lineId` per station, not per train. The same `vehicleId` can be `circle` at Victoria and `hammersmith-city` at Liverpool Street. `withSharedTrackIdentity(stopRows, lineIds, networkArrivals)` adds `sharedTrackIdentity` (`canonicalLineId` from an exclusive-segment hit, or `ambiguous` + `rawLineIds`). It does not rewrite raw `lineId`. `line.getArrivals({ lineIds })` with no `stopPointId` is the network-wide poll that evidence needs.
+
+## Learned per-hop run times
+
+`tfl-ts/meta/run-times` exports a static table of learned per-hop run and dwell percentiles (`p10`, `p50`, `p90` in seconds) inferred from recorded TfL arrivals polls, plus a `runTime(table, lineId, from, to)` lookup helper. It is a separate opt-in subpath: the main entry and `tfl-ts/meta` do not include it.
+
+```typescript
+import { RUN_TIMES, runTime } from 'tfl-ts/meta/run-times';
+
+const hop = runTime(RUN_TIMES, 'bakerloo', '940GZZLUOXC', '940GZZLUPCC');
+// hop?.run -> [p10, p50, p90] in seconds
+```
+
+Rebuild `src/generated/runTimes.ts` from raw NDJSON/JSONL polls with `pnpm exec ts-node script/buildRunTimes.ts --in <dir>`. Contains data from Transport for London. Powered by TfL Open Data.
 
 ## Colours, severity, and detailed types
 
