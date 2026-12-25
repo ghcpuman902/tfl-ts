@@ -250,34 +250,56 @@ interface ParsedStationQuery {
  * "Paddington (Suburban) Platform 2 (Bakerloo)") are never discarded unseen.
  */
 const parseStationQuery = (stationText: string): ParsedStationQuery => {
+  // Normalise all Unicode dash/hyphen variants (U+2010..U+2015, U+2212) to ASCII '-'
+  // so track codes and separator-delimited qualifiers parse uniformly.
+  const normalizedInput = stationText.replace(/[\u2010-\u2015\u2212]/g, '-');
   const lineQualifierGroups: Set<string>[] = [];
-  const explicitModes = extractModes(stationText);
+  const explicitModes = extractModes(normalizedInput);
   let hasUnknownLineQualifier = false;
 
-  // 1. Inspect every parenthetical anywhere in the raw string (including after "Platform N").
-  for (const match of stationText.matchAll(/\(([^)]+)\)/g)) {
-    const inner = match[1];
+  // 1. Inspect every parenthetical (...) and bracketed [...] qualifier anywhere
+  //    in the raw string (including after "Platform N" or "heading towards ...").
+  for (const match of normalizedInput.matchAll(/\(([^)]+)\)|\[([^\]]+)\]/g)) {
+    const inner = match[1] ?? match[2];
     if (TRACK_CODE_PAREN_RE.test(inner)) continue;
     const groups = extractQualifierLineGroups(inner);
     if (groups.length > 0) {
       lineQualifierGroups.push(...groups);
-    } else if (/\bline\b/i.test(inner)) {
+    } else if (/(?:\b|[a-z])line\b/i.test(inner)) {
       hasUnknownLineQualifier = true;
     }
   }
 
-  const stripTrailingTrackCodeParens = (input: string): string => {
-    let text = input.trim();
+  const isStrippableTrailingParen = (inner: string): boolean => {
+    if (TRACK_CODE_PAREN_RE.test(inner)) return true;
+    if (/^\s*london\s*$/i.test(inner)) return true;
+    if (/^\s*(?:plat?form(?:\s*\d+)?|p\d+)\s*$/i.test(inner)) return true;
+    if (extractQualifierLines(inner).size > 0) return true;
+    if (extractModes(inner).size > 0) return true;
+    if (/(?:\b|[a-z])line\b/i.test(inner)) return true;
+    return false;
+  };
+
+  const stripTrailingPunctAndQualifierParens = (input: string): string => {
+    let text = input.replace(/[.,;:!?\s]+$/, '').trim();
     while (true) {
-      const m = /^(.*?)\s*\(([^)]+)\)\s*$/.exec(text);
-      if (!m || !TRACK_CODE_PAREN_RE.test(m[2])) break;
-      text = m[1].trim();
+      const m = /^(.*?)\s*(?:\(([^)]+)\)|\[([^\]]+)\])\s*$/.exec(text);
+      if (!m) break;
+      const inner = m[2] ?? m[3];
+      // Bracketed qualifiers [...] were already inspected in step 1 and are never
+      // part of a canonical station core name; parentheticals preserve non-qualifier
+      // disambiguators such as "(Suburban)".
+      if (m[3] === undefined && !isStrippableTrailingParen(inner)) break;
+      text = m[1].replace(/[.,;:!?\s]+$/, '').trim();
     }
     return text;
   };
 
   const inspectQualifierFragment = (fragment: string): boolean => {
-    const cleaned = fragment.replace(/\([^)]*\)/g, ' ').trim();
+    const cleaned = fragment
+      .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
+      .replace(/[.,;:!?\s]+$/, '')
+      .trim();
     if (!cleaned) return false;
     const groups = extractQualifierLineGroups(cleaned);
     if (groups.length > 0) {
@@ -295,17 +317,21 @@ const parseStationQuery = (stationText: string): ParsedStationQuery => {
   };
 
   const stripTrailingSeparatorQualifiers = (input: string): string => {
-    let text = stripTrailingTrackCodeParens(input);
+    let text = stripTrailingPunctAndQualifierParens(input);
     while (true) {
-      // Match trailing qualifiers separated by hyphen/en-dash/em-dash (with or
-      // without surrounding spaces), slash, or comma.
-      const sepMatch = /^(.*?)(?:\s*[-–—/]\s*|\s*,\s+)([^()]+)$/.exec(text);
+      // Match trailing qualifiers separated by dash, slash, comma, semicolon,
+      // colon, or pipe (with or without surrounding whitespace).
+      const sepMatch = /^(.+?)\s*[-/,;:|]\s*([^-/,;:|()[\]]+)$/.exec(text);
       if (!sepMatch) break;
-      const head = sepMatch[1].trim();
-      const tail = sepMatch[2].trim();
+      // Prefer the rightmost separator so hyphenated station names like
+      // "Harrow-on-the-Hill - Metropolitan" keep their full station core.
+      const lastSepMatch = /^(.+)\s*[-/,;:|]\s*([^-/,;:|()[\]]+)$/.exec(text);
+      const chosen = lastSepMatch ?? sepMatch;
+      const head = chosen[1].trim();
+      const tail = chosen[2].trim();
       if (!head || !tail) break;
       if (inspectQualifierFragment(tail)) {
-        text = stripTrailingTrackCodeParens(head);
+        text = stripTrailingPunctAndQualifierParens(head);
       } else {
         break;
       }
@@ -313,37 +339,45 @@ const parseStationQuery = (stationText: string): ParsedStationQuery => {
     return text;
   };
 
-  // 2. Inspect separator-delimited trailing qualifiers BEFORE stripping heading
-  //    or platform suffixes (catches "- Bakerloo", "-Bakerloo", "–Bakerloo",
-  //    "- Bakerloo (20B-20A)", "/ District Line", ", Bakerloo Line").
-  let workingText = stripTrailingSeparatorQualifiers(stationText);
-
-  // 3. Inspect and strip destination text ("heading towards ...") separately from
-  //    station qualifiers so destination names like "Hammersmith" are not misread
-  //    as line qualifiers while any explicit line/platform qualifier inside the
-  //    heading tail (e.g. "heading towards Platform 2 BakerlooLine") is still caught.
+  // 2. Split destination text ("heading towards ...") BEFORE separator-qualifier
+  //    parsing so comma-separated headings ("Oxford Circus, heading towards
+  //    Piccadilly Circus", "Paddington, heading towards Hammersmith") never have
+  //    their destination station name misread as a line qualifier, while explicit
+  //    qualifiers appended inside the heading tail are still inspected.
+  let workingText = normalizedInput;
   const headingMatch = /,?\s*\bheading\s+towards\b(.*)$/i.exec(workingText);
   if (headingMatch) {
-    const headingTail = stripTrailingSeparatorQualifiers(headingMatch[1]);
+    // Parentheticals and brackets were already inspected in step 1; strip them
+    // from the heading tail so trailing "(H&C)", "(Platform 2)", or "(20B-20A)."
+    // cannot shield an adjacent separator qualifier like "- Bakerloo".
+    const headingNoParens = headingMatch[1]
+      .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
+      .replace(/[.,;:!?\s]+$/, '')
+      .trim();
+    const headingTail = stripTrailingSeparatorQualifiers(headingNoParens);
     const headingPlat = /(?:\bplat?form(?:\s*\d+)?|\b(?:p\d+)\b)(.*)$/i.exec(headingTail);
     if (headingPlat) {
       inspectQualifierFragment(headingPlat[1]);
     }
     // Check for explicit "... Line" / "...Line" qualifiers left inside the heading tail
     // (preserving bare destination station names like "heading towards Hammersmith").
-    const withoutParens = headingTail.replace(/\([^)]*\)/g, ' ');
-    if (/(?:\b|[a-z])line\b/i.test(withoutParens)) {
-      inspectQualifierFragment(withoutParens);
+    if (/(?:\b|[a-z])line\b/i.test(headingTail)) {
+      inspectQualifierFragment(headingTail);
     }
     workingText = workingText.slice(0, headingMatch.index).trim();
   }
+
+  // 3. Inspect separator-delimited trailing qualifiers on the station clause
+  //    BEFORE stripping platform suffixes (catches "Paddington P2 - H&C",
+  //    "Paddington Platform 2 - H&C", "Paddington (H&C Line)-Underground").
+  workingText = stripTrailingSeparatorQualifiers(workingText);
 
   // 4. Inspect any unparenthesized line qualifier inside a platform suffix
   //    (e.g. "Platform 2 Bakerloo Line", "Platform 2 BakerlooLine", "Plaform 2 District")
   //    BEFORE stripping it.
   const platMatch = /(?:\bplat?form(?:\s*\d+)?|\s+\bp\d+\b)(.*)$/i.exec(workingText);
   if (platMatch) {
-    const platTail = platMatch[1].replace(/\([^)]*\)/g, ' ').trim();
+    const platTail = platMatch[1].replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').trim();
     if (platTail.length > 0) {
       const platGroups = extractQualifierLineGroups(platTail);
       if (platGroups.length > 0) {
@@ -355,8 +389,8 @@ const parseStationQuery = (stationText: string): ParsedStationQuery => {
     workingText = workingText.slice(0, platMatch.index).trim();
   }
 
-  // 5. Also capture dashed qualifiers that sat immediately before a stripped
-  //    platform/heading suffix (e.g. "Paddington - District Line Platform 2").
+  // 5. Also capture separator-delimited qualifiers that sat immediately before
+  //    a stripped platform suffix (e.g. "Paddington - District Line Platform 2").
   let coreText = stripTrailingSeparatorQualifiers(workingText);
 
   // 3. Strip recognised benign suffixes from coreText:

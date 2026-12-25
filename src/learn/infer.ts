@@ -775,6 +775,11 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
   const topologyMap: ReadonlyMap<string, LineTopology> =
     options.topology ?? buildTopologyFromStationSequences();
   const maxGapSec = options.maxGapSec ?? DEFAULT_MAX_GAP_SEC;
+  if (!Number.isFinite(maxGapSec) || maxGapSec < 0) {
+    throw new RangeError(
+      `maxGapSec must be a finite non-negative number (got ${String(options.maxGapSec)})`,
+    );
+  }
   if (
     options.reorderWindowSec !== undefined &&
     (!Number.isFinite(options.reorderWindowSec) || options.reorderWindowSec < 0)
@@ -785,6 +790,9 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
   }
   const reorderWindowSec =
     options.reorderWindowSec ?? Math.max(maxGapSec, DEFAULT_REORDER_WINDOW_SEC);
+  const reorderWindowMs = Number((reorderWindowSec * 1000).toPrecision(15));
+  const isBeyondReorderWindow = (maxSeenSec: number, tsSec: number): boolean =>
+    Math.round(maxSeenSec * 1000) - Math.round(tsSec * 1000) > reorderWindowMs;
   const arrivalOnlyLines = options.arrivalOnlyLines ?? DEFAULT_ARRIVAL_ONLY_LINES;
   const minRunSec = options.minRunSec ?? DEFAULT_MIN_RUN_SEC;
   const maxRunSec = options.maxRunSec ?? DEFAULT_MAX_RUN_SEC;
@@ -827,11 +835,11 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
   }
 
   interface LocationPollSpan {
-    id: number;
     minTs: number;
     maxTs: number;
-    memberIds: Set<number>;
-    pendingBackwardsIds: Set<number>;
+    backwardsSourceIds: Set<number>;
+    /** Unresolved backwards anomaly id -> original reset boundary timestamp. */
+    pendingBackwards: Map<number, number>;
   }
 
   interface LocationPendingBuffer {
@@ -846,7 +854,6 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
   }
 
   interface ArrivalOnlyCluster {
-    id: number;
     minTs: number;
     maxTs: number;
     lineId: string;
@@ -856,15 +863,16 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     unresolvedSeen: Set<string>;
     overflowed: boolean;
     permanentResetAfter: boolean;
-    memberIds: Set<number>;
+    backwardsSourceIds: Set<number>;
     pendingBackwardsIds: Set<number>;
   }
 
-  let nextSpanId = 1;
+  let nextBackwardsId = 1;
 
   interface ArrivalOnlyPendingBuffer {
     clusters: ArrivalOnlyCluster[];
     head: number;
+    clustersWithExtendedSuppressed: Set<ArrivalOnlyCluster>;
     maxSeenTs: number | null;
     committedTs: number | null;
     lastBackwardsTs: number | null;
@@ -950,6 +958,7 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
       buf = {
         clusters: [],
         head: 0,
+        clustersWithExtendedSuppressed: new Set(),
         maxSeenTs: null,
         committedTs: null,
         lastBackwardsTs: null,
@@ -1023,9 +1032,27 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     target.minTs = Math.min(target.minTs, source.minTs);
     target.maxTs = Math.max(target.maxTs, source.maxTs);
     target.permanentResetAfter = target.permanentResetAfter || source.permanentResetAfter;
-    for (const id of source.memberIds) target.memberIds.add(id);
-    for (const id of source.pendingBackwardsIds) target.pendingBackwardsIds.add(id);
-    for (const id of target.memberIds) target.pendingBackwardsIds.delete(id);
+    if (source.backwardsSourceIds.size > 0) {
+      for (const id of source.backwardsSourceIds) target.backwardsSourceIds.add(id);
+    }
+    if (source.pendingBackwardsIds.size > 0) {
+      for (const id of source.pendingBackwardsIds) target.pendingBackwardsIds.add(id);
+    }
+    if (target.backwardsSourceIds.size > 0 && target.pendingBackwardsIds.size > 0) {
+      if (target.backwardsSourceIds.size <= target.pendingBackwardsIds.size) {
+        for (const id of target.backwardsSourceIds) {
+          if (target.pendingBackwardsIds.delete(id)) {
+            target.backwardsSourceIds.delete(id);
+          }
+        }
+      } else {
+        for (const id of target.pendingBackwardsIds) {
+          if (target.backwardsSourceIds.delete(id)) {
+            target.pendingBackwardsIds.delete(id);
+          }
+        }
+      }
+    }
     if (target.overflowed) return;
     if (source.overflowed) {
       target.overflowed = true;
@@ -1733,13 +1760,11 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
   ): void => {
     const len = buf.spans.length;
     if (buf.spanHead === len || pollMinTs > buf.spans[len - 1].maxTs) {
-      const id = nextSpanId++;
       buf.spans.push({
-        id,
         minTs: pollMinTs,
         maxTs: pollMaxTs,
-        memberIds: new Set([id]),
-        pendingBackwardsIds: new Set(),
+        backwardsSourceIds: new Set(),
+        pendingBackwards: new Map(),
       });
       return;
     }
@@ -1755,7 +1780,7 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
 
     if (lo < len && buf.spans[lo].minTs <= pollMaxTs) {
       // Overlapping or bridging poll inside the reorder window: merge spans and
-      // clear any provisional backwards anomalies resolved by the merge.
+      // clear only the provisional backwards anomalies reconciled by the merge.
       let lastOverlap = lo;
       while (lastOverlap + 1 < len && buf.spans[lastOverlap + 1].minTs <= pollMaxTs) {
         lastOverlap += 1;
@@ -1767,10 +1792,30 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
         const other = buf.spans[i];
         merged.minTs = Math.min(merged.minTs, other.minTs);
         merged.maxTs = Math.max(merged.maxTs, other.maxTs);
-        for (const id of other.memberIds) merged.memberIds.add(id);
-        for (const id of other.pendingBackwardsIds) merged.pendingBackwardsIds.add(id);
+        if (other.backwardsSourceIds.size > 0) {
+          for (const id of other.backwardsSourceIds) merged.backwardsSourceIds.add(id);
+        }
+        if (other.pendingBackwards.size > 0) {
+          for (const [id, resetAtTs] of other.pendingBackwards.entries()) {
+            merged.pendingBackwards.set(id, resetAtTs);
+          }
+        }
       }
-      for (const id of merged.memberIds) merged.pendingBackwardsIds.delete(id);
+      if (merged.backwardsSourceIds.size > 0 && merged.pendingBackwards.size > 0) {
+        if (merged.backwardsSourceIds.size <= merged.pendingBackwards.size) {
+          for (const id of merged.backwardsSourceIds) {
+            if (merged.pendingBackwards.delete(id)) {
+              merged.backwardsSourceIds.delete(id);
+            }
+          }
+        } else {
+          for (const id of merged.pendingBackwards.keys()) {
+            if (merged.backwardsSourceIds.delete(id)) {
+              merged.pendingBackwards.delete(id);
+            }
+          }
+        }
+      }
       if (lastOverlap > lo) {
         buf.spans.splice(lo + 1, lastOverlap - lo);
       }
@@ -1778,19 +1823,19 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     }
 
     // Disjoint earlier poll inside the reorder window: insert in sorted order
-    // and provisionally flag the anomaly on the latest open span.
-    const id = nextSpanId++;
+    // and provisionally flag the anomaly on the latest open span with its
+    // original reset boundary so later span extensions cannot defer the reset.
+    const backwardsId = nextBackwardsId++;
     const span: LocationPollSpan = {
-      id,
       minTs: pollMinTs,
       maxTs: pollMaxTs,
-      memberIds: new Set([id]),
-      pendingBackwardsIds: new Set(),
+      backwardsSourceIds: new Set([backwardsId]),
+      pendingBackwards: new Map(),
     };
     buf.spans.splice(lo, 0, span);
     const latestSpan = buf.spans[buf.spans.length - 1];
     if (latestSpan && latestSpan !== span) {
-      latestSpan.pendingBackwardsIds.add(id);
+      latestSpan.pendingBackwards.set(backwardsId, latestSpan.maxTs);
     }
   };
 
@@ -1825,9 +1870,21 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     while (buf.spanHead < buf.spans.length && buf.spans[buf.spanHead].maxTs <= group.t) {
       const span = buf.spans[buf.spanHead];
       buf.spanHead += 1;
-      if (span.pendingBackwardsIds.size > 0) {
-        rejections['backwards-timestamp'] += span.pendingBackwardsIds.size;
+      if (span.pendingBackwards.size > 0) {
+        rejections['backwards-timestamp'] += span.pendingBackwards.size;
         spanResetAfter = true;
+      }
+    }
+    if (buf.spanHead < buf.spans.length) {
+      const activeSpan = buf.spans[buf.spanHead];
+      if (activeSpan.minTs <= group.t && activeSpan.pendingBackwards.size > 0) {
+        for (const [id, resetAtTs] of activeSpan.pendingBackwards.entries()) {
+          if (resetAtTs <= group.t) {
+            activeSpan.pendingBackwards.delete(id);
+            rejections['backwards-timestamp'] += 1;
+            spanResetAfter = true;
+          }
+        }
       }
     }
     if (buf.spanHead > 64 && buf.spanHead * 2 >= buf.spans.length) {
@@ -1848,7 +1905,7 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
   ): void => {
     while (buf.head < buf.orderedTs.length) {
       const t = buf.orderedTs[buf.head];
-      if (!flushAll && buf.maxSeenTs !== null && buf.maxSeenTs - t <= reorderWindowSec) {
+      if (!flushAll && buf.maxSeenTs !== null && !isBeyondReorderWindow(buf.maxSeenTs, t)) {
         break;
       }
       buf.head += 1;
@@ -1900,10 +1957,15 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
   ): void => {
     while (buf.head < buf.clusters.length) {
       const first = buf.clusters[buf.head];
-      if (!flushAll && buf.maxSeenTs !== null && buf.maxSeenTs - first.maxTs <= reorderWindowSec) {
+      if (
+        !flushAll &&
+        buf.maxSeenTs !== null &&
+        !isBeyondReorderWindow(buf.maxSeenTs, first.maxTs)
+      ) {
         break;
       }
       buf.head += 1;
+      buf.clustersWithExtendedSuppressed.delete(first);
       flushArrivalCluster(key, buf, first, state);
     }
     if (buf.head > 64 && buf.head * 2 >= buf.clusters.length) {
@@ -1962,7 +2024,7 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
 
     const isOutsideLocationAdmission = (t: number): boolean =>
       (buf.committedTs !== null && t <= buf.committedTs) ||
-      (buf.maxSeenTs !== null && buf.maxSeenTs - t > reorderWindowSec);
+      (buf.maxSeenTs !== null && isBeyondReorderWindow(buf.maxSeenTs, t));
 
     if (untimedRows.length > 0) {
       // Check consistency across ALL freshest rows in this poll (timed + untimed)
@@ -2171,6 +2233,55 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
    * changes (e.g. an unreadable row reactivating a stale timestamp) and merge
    * any newly overlapping neighbor clusters until fixed point.
    */
+  const hasExtendedSuppressedBounds = (cluster: ArrivalOnlyCluster): boolean => {
+    for (const bucket of cluster.stopBuckets.values()) {
+      if (!bucket.allReadable) continue;
+      if (
+        (bucket.minEffectiveTs !== null && bucket.minEffectiveTs < cluster.minTs) ||
+        (bucket.maxEffectiveTs !== null && bucket.maxEffectiveTs > cluster.maxTs)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const syncExtendedSuppressedIndex = (
+    buf: ArrivalOnlyPendingBuffer,
+    cluster: ArrivalOnlyCluster,
+  ): void => {
+    if (hasExtendedSuppressedBounds(cluster)) {
+      buf.clustersWithExtendedSuppressed.add(cluster);
+    } else {
+      buf.clustersWithExtendedSuppressed.delete(cluster);
+    }
+  };
+
+  const clustersShareSuppressedUnreadableStop = (
+    suppressedCluster: ArrivalOnlyCluster,
+    unreadableCluster: ArrivalOnlyCluster,
+  ): boolean => {
+    for (const [stopId, supBucket] of suppressedCluster.stopBuckets.entries()) {
+      if (!supBucket.allReadable) continue;
+      if (supBucket.minEffectiveTs === null || supBucket.maxEffectiveTs === null) continue;
+      if (
+        supBucket.minEffectiveTs >= suppressedCluster.minTs &&
+        supBucket.maxEffectiveTs <= suppressedCluster.maxTs
+      ) {
+        continue;
+      }
+      const otherBucket = unreadableCluster.stopBuckets.get(stopId);
+      if (!otherBucket || otherBucket.allReadable) continue;
+      if (
+        supBucket.minEffectiveTs <= unreadableCluster.maxTs &&
+        supBucket.maxEffectiveTs >= unreadableCluster.minTs
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   const reconcileArrivalClusterBounds = (
     buf: ArrivalOnlyPendingBuffer,
     startIdx: number,
@@ -2195,14 +2306,65 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
       }
 
       if (firstOverlap === idx && lastOverlap === idx) {
+        // Also discover cross-cluster overlaps where one cluster has an unreadable
+        // stop at a timestamp suppressed by freshness in another open cluster.
+        let hasUnreadable = false;
+        let supMin = Number.POSITIVE_INFINITY;
+        let supMax = Number.NEGATIVE_INFINITY;
+        for (const bucket of cluster.stopBuckets.values()) {
+          if (!bucket.allReadable) {
+            hasUnreadable = true;
+          } else if (bucket.minEffectiveTs !== null && bucket.maxEffectiveTs !== null) {
+            if (bucket.minEffectiveTs < cluster.minTs || bucket.maxEffectiveTs > cluster.maxTs) {
+              if (bucket.minEffectiveTs < supMin) supMin = bucket.minEffectiveTs;
+              if (bucket.maxEffectiveTs > supMax) supMax = bucket.maxEffectiveTs;
+            }
+          }
+        }
+
+        if (hasUnreadable && buf.clustersWithExtendedSuppressed.size > 0) {
+          for (const candidate of buf.clustersWithExtendedSuppressed) {
+            if (candidate === cluster) continue;
+            if (!clustersShareSuppressedUnreadableStop(candidate, cluster)) continue;
+            const cIdx = buf.clusters.indexOf(candidate, buf.head);
+            if (cIdx >= buf.head) {
+              if (cIdx < firstOverlap) firstOverlap = cIdx;
+              if (cIdx > lastOverlap) lastOverlap = cIdx;
+            }
+          }
+        }
+
+        if (supMin <= supMax) {
+          let lo = buf.head;
+          let hi = buf.clusters.length;
+          while (lo < hi) {
+            const mid = (lo + hi) >>> 1;
+            if (buf.clusters[mid].maxTs < supMin) lo = mid + 1;
+            else hi = mid;
+          }
+          for (let j = lo; j < buf.clusters.length && buf.clusters[j].minTs <= supMax; j += 1) {
+            if (j === idx) continue;
+            if (clustersShareSuppressedUnreadableStop(cluster, buf.clusters[j])) {
+              if (j < firstOverlap) firstOverlap = j;
+              if (j > lastOverlap) lastOverlap = j;
+            }
+          }
+        }
+      }
+
+      if (firstOverlap === idx && lastOverlap === idx) {
+        syncExtendedSuppressedIndex(buf, cluster);
         return cluster;
       }
 
       const target = buf.clusters[firstOverlap];
       for (let i = firstOverlap + 1; i <= lastOverlap; i += 1) {
-        mergeArrivalClusters(target, buf.clusters[i]);
+        const absorbed = buf.clusters[i];
+        buf.clustersWithExtendedSuppressed.delete(absorbed);
+        mergeArrivalClusters(target, absorbed);
       }
       buf.clusters.splice(firstOverlap + 1, lastOverlap - firstOverlap);
+      syncExtendedSuppressedIndex(buf, target);
       idx = firstOverlap;
     }
   };
@@ -2225,9 +2387,26 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
       effectiveTs: parseIsoSec(row.timestamp) ?? pollFallbackTs,
     }));
 
-    let { pollMinTs, pollMaxTs } = computeArrivalPollBounds(timedRows, topo);
+    // Enforce both the finalized watermark and the configured reorder window on
+    // raw effective timestamps BEFORE freshness pruning so stale rows cannot
+    // bypass admission, while preserving any open rows from straddling polls.
+    const isRowOutsideAdmission = (ts: number | null): boolean =>
+      ts !== null &&
+      ((buf.committedTs !== null && ts <= buf.committedTs) ||
+        (buf.maxSeenTs !== null && isBeyondReorderWindow(buf.maxSeenTs, ts)));
 
-    if (pollMinTs === null || pollMaxTs === null) {
+    let rawMinTs: number | null = null;
+    let rawMaxTs: number | null = null;
+    let hasOutsideRow = false;
+    for (const item of timedRows) {
+      const ts = item.effectiveTs;
+      if (ts === null) continue;
+      if (rawMinTs === null || ts < rawMinTs) rawMinTs = ts;
+      if (rawMaxTs === null || ts > rawMaxTs) rawMaxTs = ts;
+      if (isRowOutsideAdmission(ts)) hasOutsideRow = true;
+    }
+
+    if (rawMinTs === null || rawMaxTs === null) {
       // Purely untimed poll: check within-poll conflicts without committing open clusters.
       const beforeAmbig = rejections['ambiguous-id'];
       processArrivalOnlyVehicle(key, lineId, vehicleId, timedRows);
@@ -2243,22 +2422,14 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     }
 
     if (pollFallbackTs === null) {
-      recordTimestamp(pollMinTs);
-      recordTimestamp(pollMaxTs);
+      recordTimestamp(rawMinTs);
+      recordTimestamp(rawMaxTs);
     }
 
-    // Enforce both the finalized watermark and the configured reorder window:
-    // reject rows outside the admission boundary, while preserving any open
-    // rows from a poll that straddles that boundary.
-    const isRowOutsideAdmission = (ts: number | null): boolean =>
-      ts !== null &&
-      ((buf.committedTs !== null && ts <= buf.committedTs) ||
-        (buf.maxSeenTs !== null && buf.maxSeenTs - ts > reorderWindowSec));
-
-    if (isRowOutsideAdmission(pollMinTs)) {
-      if (pollMaxTs !== buf.lastBackwardsTs) {
+    if (hasOutsideRow) {
+      if (rawMaxTs !== buf.lastBackwardsTs) {
         rejections['backwards-timestamp'] += 1;
-        buf.lastBackwardsTs = pollMaxTs;
+        buf.lastBackwardsTs = rawMaxTs;
       }
       const latest = latestArrivalCluster(buf);
       if (latest) {
@@ -2266,22 +2437,18 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
       } else {
         resetArrivalOnlyTransition(state);
       }
-      const openRows = timedRows.filter((item) => !isRowOutsideAdmission(item.effectiveTs));
-      const openBounds = computeArrivalPollBounds(openRows, topo);
-      if (openBounds.pollMinTs === null || openBounds.pollMaxTs === null) {
-        return;
-      }
-      timedRows = openRows;
-      pollMinTs = openBounds.pollMinTs;
-      pollMaxTs = openBounds.pollMaxTs;
+      timedRows = timedRows.filter((item) => !isRowOutsideAdmission(item.effectiveTs));
+    }
+
+    const { pollMinTs, pollMaxTs } = computeArrivalPollBounds(timedRows, topo);
+    if (pollMinTs === null || pollMaxTs === null) {
+      return;
     }
 
     // Fast path for in-order strictly newer polls (O(1)).
     const last = latestArrivalCluster(buf);
     if (last === null || pollMinTs > last.maxTs) {
-      const id = nextSpanId++;
       const cluster: ArrivalOnlyCluster = {
-        id,
         minTs: pollMinTs,
         maxTs: pollMaxTs,
         lineId,
@@ -2291,7 +2458,7 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
         unresolvedSeen: new Set(),
         overflowed: false,
         permanentResetAfter: false,
-        memberIds: new Set([id]),
+        backwardsSourceIds: new Set(),
         pendingBackwardsIds: new Set(),
       };
       addRowsToArrivalCluster(cluster, timedRows, topo);
@@ -2328,7 +2495,9 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
       merged.minTs = Math.min(merged.minTs, pollMinTs);
       merged.maxTs = Math.max(merged.maxTs, pollMaxTs);
       for (let i = lo + 1; i <= lastOverlap; i += 1) {
-        mergeArrivalClusters(merged, buf.clusters[i]);
+        const absorbed = buf.clusters[i];
+        buf.clustersWithExtendedSuppressed.delete(absorbed);
+        mergeArrivalClusters(merged, absorbed);
       }
       if (lastOverlap > lo) {
         buf.clusters.splice(lo + 1, lastOverlap - lo);
@@ -2347,9 +2516,8 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     // Disjoint earlier cluster inside the active reorder window: insert in
     // sorted order so a later bridging poll can connect it, while provisionally
     // flagging the backwards anomaly on the latest open cluster.
-    const id = nextSpanId++;
+    const backwardsId = nextBackwardsId++;
     const cluster: ArrivalOnlyCluster = {
-      id,
       minTs: pollMinTs,
       maxTs: pollMaxTs,
       lineId,
@@ -2359,7 +2527,7 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
       unresolvedSeen: new Set(),
       overflowed: false,
       permanentResetAfter: false,
-      memberIds: new Set([id]),
+      backwardsSourceIds: new Set([backwardsId]),
       pendingBackwardsIds: new Set(),
     };
     addRowsToArrivalCluster(cluster, timedRows, topo);
@@ -2367,8 +2535,10 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
     const finalCluster = reconcileArrivalClusterBounds(buf, lo);
 
     const latest = latestArrivalCluster(buf);
-    if (latest && latest !== finalCluster && !latest.memberIds.has(id)) {
-      latest.pendingBackwardsIds.add(id);
+    if (latest && latest !== finalCluster && !latest.backwardsSourceIds.has(backwardsId)) {
+      latest.pendingBackwardsIds.add(backwardsId);
+    } else {
+      finalCluster.backwardsSourceIds.delete(backwardsId);
     }
     if (buf.maxSeenTs === null || finalCluster.maxTs > buf.maxSeenTs) {
       buf.maxSeenTs = finalCluster.maxTs;
