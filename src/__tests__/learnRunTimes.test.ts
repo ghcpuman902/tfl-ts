@@ -880,6 +880,87 @@ describe('inferHopEvents — rejection rules', () => {
   });
 });
 
+describe('inferHopEvents — Circle Paddington stations', () => {
+  // Recorded Circle vehicle 215 at the Baker Street stop, polls of 23 Nov 2026.
+  const recorded = (
+    timestamp: string,
+    read: string,
+    currentLocation: string,
+    timeToStation: number
+  ): ArrivalPoll => ({
+    rows: [
+      {
+        lineId: 'circle',
+        vehicleId: '215',
+        naptanId: '940GZZLUBST',
+        direction: 'outbound',
+        destinationNaptanId: '940GZZLUERC',
+        currentLocation,
+        timeToStation,
+        timestamp,
+        read,
+      },
+    ],
+  });
+  const atSuburban = recorded(
+    '2026-11-23T14:28:16.2026414Z',
+    '2026-11-23T14:28:09.13Z',
+    'At Paddington (Suburban) Platform 16',
+    290
+  );
+  const between1 = recorded(
+    '2026-11-23T14:29:05.4212531Z',
+    '2026-11-23T14:29:08.605Z',
+    'Between Paddington and Edgware Road',
+    242
+  );
+  const between2 = recorded(
+    '2026-11-23T14:30:04.2755723Z',
+    '2026-11-23T14:30:08.747Z',
+    'Between Paddington and Edgware Road',
+    183
+  );
+  const atEdgwareRoad = recorded(
+    '2026-11-23T14:30:34.0465216Z',
+    '2026-11-23T14:31:13.611Z',
+    'At Edgware Road Platform 1',
+    153
+  );
+
+  test('matches plain "Paddington" to the Paddington beside the known origin', () => {
+    const res = inferHopEvents([atSuburban, between1, between2, atEdgwareRoad]);
+    expect(res.events.map((e) => [e.from, e.to, Number(e.runSec.toFixed(3))])).toEqual([
+      ['940GZZLUPAH', '940GZZLUERC', 98.349],
+    ]);
+    expect(res.rejections['ambiguous-id']).toBe(0);
+  });
+
+  test('keeps plain "Paddington" as 940GZZLUPAC when the origin is beside it', () => {
+    const circle = (sec: number, currentLocation: string): ArrivalPoll => ({
+      rows: [
+        {
+          lineId: 'circle',
+          vehicleId: '216',
+          naptanId: '940GZZLUBWT',
+          currentLocation,
+          timestamp: iso(T0 + sec),
+        },
+      ],
+    });
+    const res = inferHopEvents([
+      circle(0, 'At Bayswater Platform 1'),
+      circle(30, 'Between Bayswater and Paddington'),
+      circle(80, 'At Paddington Platform 1'),
+      circle(110, 'Between Paddington and Edgware Road'),
+      circle(170, 'At Edgware Road Platform 1'),
+    ]);
+    expect(res.events.map((e) => [e.from, e.to])).toEqual([
+      ['940GZZLUBWT', '940GZZLUPAC'],
+      ['940GZZLUPAC', '940GZZLUERC'],
+    ]);
+  });
+});
+
 describe('aggregateHopEvents and tfl-ts/meta/run-times', () => {
   test('computes flat per-hop p10/p50/p90 and gates on minSamples = 20', () => {
     expect(DEFAULT_MIN_SAMPLES).toBe(20);

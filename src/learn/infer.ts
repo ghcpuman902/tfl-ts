@@ -1,5 +1,5 @@
 import { hopKey } from '../meta/runTimesSchema';
-import { createStationNameResolver, parseCurrentLocation } from './location';
+import { createStationNameResolver, normalizeStationName, parseCurrentLocation } from './location';
 import type { StationNameResolver } from './location';
 import { buildTopologyFromStationSequences } from './topology';
 import type {
@@ -182,6 +182,41 @@ const sharedRoute = (rows: readonly ArrivalRow[]): Route | null => {
     }
   }
   return { direction, destinationId };
+};
+
+/** Line qualifiers that distinguish same-named stations, as in "Paddington (H&C Line)". */
+const LINE_QUALIFIER_RE = /\s*\((?:[^)]*\bline\b|bakerloo|central|london)\)/gi;
+
+/**
+ * Stations on a line that share a name once line qualifiers are dropped, keyed
+ * by station id. On Circle, plain "Paddington" resolves to 940GZZLUPAC, but the
+ * train may be at 940GZZLUPAH.
+ */
+const sameNameCache = new WeakMap<LineTopology, ReadonlyMap<string, readonly string[]>>();
+const sameNameStations = (topo: LineTopology): ReadonlyMap<string, readonly string[]> => {
+  let cached = sameNameCache.get(topo);
+  if (cached) return cached;
+  const byName = new Map<string, string[]>();
+  for (const [id, name] of topo.stations) {
+    const key = normalizeStationName(
+      name.replace(LINE_QUALIFIER_RE, '').replace(/[-\s]+underground$/i, '')
+    );
+    const ids = byName.get(key);
+    if (ids) ids.push(id);
+    else byName.set(key, [id]);
+  }
+  const result = new Map<string, readonly string[]>();
+  for (const ids of byName.values()) {
+    if (ids.length < 2) continue;
+    for (const id of ids)
+      result.set(
+        id,
+        ids.filter((other) => other !== id)
+      );
+  }
+  cached = result;
+  sameNameCache.set(topo, cached);
+  return cached;
 };
 
 const resolveLocation = (text: string, resolver: StationNameResolver): LocationResult => {
@@ -368,6 +403,56 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
 
   const acceptRun = (runSec: number): boolean => runSec >= minRunSec && runSec <= maxRunSec;
 
+  /**
+   * When a location resolves to one of several same-named stations but the
+   * train's known station is only consistent with another of them, use that
+   * other station. When the context fits the resolved station, or fits none or
+   * several candidates, the location is left as resolved.
+   */
+  const disambiguate = (topo: LineTopology, state: LocationState, loc: Location): Location => {
+    const sameName = sameNameStations(topo);
+    if (sameName.size === 0) return loc;
+    const candidates = (id: string): readonly string[] => [id, ...(sameName.get(id) ?? [])];
+
+    if (loc.phase === 'at') {
+      const from = state.dep?.stationId;
+      if (from === undefined || candidates(loc.stationId).length === 1) return loc;
+      const fits = (id: string): boolean => id === from || topo.adjacency.has(hopKey(from, id));
+      if (fits(loc.stationId)) return loc;
+      const fitting = candidates(loc.stationId).filter(fits);
+      return fitting.length === 1 ? { phase: 'at', stationId: fitting[0] } : loc;
+    }
+
+    const origin = state.dep?.stationId ?? state.lastAt?.stationId ?? null;
+    if (origin === null) return loc;
+    if (loc.phase === 'between') {
+      const fits = ([a, b]: readonly [string, string]): boolean => {
+        if (a !== origin && b !== origin) return false;
+        const other = a === origin ? b : a;
+        return other !== origin && adjacentEitherWay(topo, origin, other);
+      };
+      if (loc.pairs.some(fits)) return loc;
+      const fitting = new Map<string, readonly [string, string]>();
+      for (const [a, b] of loc.pairs) {
+        for (const ca of candidates(a)) {
+          for (const cb of candidates(b)) {
+            const pair: readonly [string, string] = ca <= cb ? [ca, cb] : [cb, ca];
+            if (fits(pair)) fitting.set(pair.join('/'), pair);
+          }
+        }
+      }
+      return fitting.size === 1 ? { phase: 'between', pairs: [...fitting.values()] } : loc;
+    }
+    if (candidates(loc.stationId).length === 1) return loc;
+    const fits =
+      loc.phase === 'departed'
+        ? (id: string): boolean => id === origin
+        : (id: string): boolean => id !== origin && adjacentEitherWay(topo, origin, id);
+    if (fits(loc.stationId)) return loc;
+    const fitting = candidates(loc.stationId).filter(fits);
+    return fitting.length === 1 ? { phase: loc.phase, stationId: fitting[0] } : loc;
+  };
+
   const applyLocation = (
     v: Vehicle<Location>,
     state: LocationState,
@@ -379,6 +464,8 @@ export const createHopInferer = (options: InferHopEventsOptions = {}): HopInfere
       rejections[reason] += 1;
       reset();
     };
+
+    loc = disambiguate(topo, state, loc);
 
     if (loc.phase === 'at') {
       const stationId = loc.stationId;

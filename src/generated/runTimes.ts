@@ -1820,9 +1820,9 @@ export const RUN_TIMES_DATA: RunTimeTable = {
         ],
         "kind": "run",
         "dwell": [
-          43,
+          44,
           61,
-          109
+          108
         ]
       },
       "940GZZLUESQ>940GZZLUKSX": {
@@ -2031,6 +2031,15 @@ export const RUN_TIMES_DATA: RunTimeTable = {
           66,
           108
         ]
+      },
+      "940GZZLUPAH>940GZZLUERC": {
+        "n": 51,
+        "run": [
+          49,
+          94,
+          144
+        ],
+        "kind": "run"
       },
       "940GZZLURYO>940GZZLUPAH": {
         "n": 38,
