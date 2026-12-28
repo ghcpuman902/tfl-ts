@@ -12,19 +12,24 @@ export const DEFAULT_MIN_SAMPLES = 20;
 /** Default polling resolution in seconds recorded in {@link RunTimeTable.method}. */
 export const DEFAULT_RESOLUTION_SEC = 30;
 
+const HALF_MS_PER_SEC = 2000;
+const Q_SCALE = 1000;
+
 /**
  * Compute a linear-interpolated percentile over a non-empty sorted ascending
  * numeric array, rounded to the nearest integer second.
  */
 export const percentile = (sorted: readonly number[], q: number): number => {
   if (sorted.length === 0) return 0;
-  if (sorted.length === 1) return Math.round(sorted[0]);
-  const pos = (sorted.length - 1) * q;
-  const lo = Math.floor(pos);
-  const hi = Math.ceil(pos);
-  if (lo === hi) return Math.round(sorted[lo]);
-  const frac = pos - lo;
-  return Math.round(sorted[lo] * (1 - frac) + sorted[hi] * frac);
+  // Integer arithmetic keeps exact half-second results from rounding down.
+  const pos = (sorted.length - 1) * Math.round(q * Q_SCALE);
+  const lo = Math.floor(pos / Q_SCALE);
+  const frac = pos - lo * Q_SCALE;
+  const a = Math.round(sorted[lo] * HALF_MS_PER_SEC);
+  const b = frac === 0 ? a : Math.round(sorted[lo + 1] * HALF_MS_PER_SEC);
+  const weighted = a * (Q_SCALE - frac) + b * frac;
+  const perSec = HALF_MS_PER_SEC * Q_SCALE;
+  return Math.floor((2 * weighted + perSec) / (2 * perSec));
 };
 
 const summarize = (values: number[]): PercentileTriple => {
