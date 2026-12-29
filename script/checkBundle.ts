@@ -40,6 +40,7 @@ const assertExports = (): void => {
     './meta',
     './meta/stops',
     './meta/stops/build',
+    './meta/run-times',
     './dist/generated/meta/Line.js',
     './dist/*.js',
   ]) {

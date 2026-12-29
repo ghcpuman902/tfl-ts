@@ -40,4 +40,9 @@ if (client.line.STATION_SEQUENCES.bakerloo.lineName !== 'Bakerloo') {
   throw new Error('client.line.STATION_SEQUENCES failed under ESM');
 }
 
+const runTimesMod = await import('tfl-ts/meta/run-times');
+if (runTimesMod.RUN_TIMES_FORMAT !== 1 || typeof runTimesMod.runTime !== 'function') {
+  throw new Error('tfl-ts/meta/run-times missing RUN_TIMES_FORMAT or runTime');
+}
+
 console.log('native-esm-ok');
