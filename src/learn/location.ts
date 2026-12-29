@@ -126,12 +126,7 @@ const knownStationNames = (): Set<string> => {
   return names;
 };
 
-/**
- * Paddington platforms recorded against each Paddington station: 1 and 2
- * (Circle, District) and 3 and 4 (Bakerloo) at 940GZZLUPAC, 15 and 16 at
- * 940GZZLUPAH.
- */
-const PADDINGTON_PLATFORM_RE = /^paddington(?:\s*\(suburban\))?\s*,?\s*plat?form\s*(\d+)$/i;
+/** Platforms that identify one of several stations with the same name. */
 const PADDINGTON_PLATFORMS: ReadonlyMap<string, string> = new Map([
   ['1', '940GZZLUPAC'],
   ['2', '940GZZLUPAC'],
@@ -140,6 +135,15 @@ const PADDINGTON_PLATFORMS: ReadonlyMap<string, string> = new Map([
   ['15', '940GZZLUPAH'],
   ['16', '940GZZLUPAH'],
 ]);
+
+const STATION_PLATFORMS: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map([
+  ['paddington', PADDINGTON_PLATFORMS],
+  ['paddington(suburban)', PADDINGTON_PLATFORMS],
+  // Both Hammersmith stations have platforms 1–3; only District/Piccadilly has platform 4.
+  ['hammersmith', new Map([['4', '940GZZLUHSD']])],
+]);
+
+const PLATFORM_LOCATION_RE = /^(.+?)\s*,?\s*plat?form\s*(\d+)$/i;
 
 /** Pre-indexed normalised station lookup for a single line. */
 export interface StationNameResolver {
@@ -179,9 +183,10 @@ export const createStationNameResolver = (topology: LineTopology): StationNameRe
 
   return {
     resolve(stationText: string): string | null {
-      const paddington = PADDINGTON_PLATFORM_RE.exec(stationText.trim());
-      if (paddington) {
-        const id = PADDINGTON_PLATFORMS.get(paddington[1]);
+      const platform = PLATFORM_LOCATION_RE.exec(stationText.trim());
+      if (platform) {
+        const name = platform[1].trim().toLowerCase().replace(/\s*\(/g, '(');
+        const id = STATION_PLATFORMS.get(name)?.get(platform[2]);
         if (id !== undefined) return topology.stations.has(id) ? id : null;
       }
       const norm = locationName(stationText);

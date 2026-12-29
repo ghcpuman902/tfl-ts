@@ -1000,6 +1000,60 @@ describe('inferHopEvents — Hammersmith & City Paddington platforms', () => {
   );
 });
 
+describe('platform-qualified stations', () => {
+  const topology = buildTopologyFromStationSequences();
+
+  test.each([
+    ['hammersmith-city', 'Hammersmith Platform 1', '940GZZLUHSC'],
+    ['hammersmith-city', 'Hammersmith Platform 2', '940GZZLUHSC'],
+    ['hammersmith-city', 'Hammersmith Platform 3', '940GZZLUHSC'],
+    ['hammersmith-city', 'Hammersmith Platform 4', null],
+    ['hammersmith-city', 'Hammersmith Platform 5', '940GZZLUHSC'],
+    ['circle', 'Hammersmith Platform 4', null],
+    ['district', 'Hammersmith Platform 4', '940GZZLUHSD'],
+    ['piccadilly', 'Hammersmith Platform 4', '940GZZLUHSD'],
+    ['district', 'Hammersmith Platform 1', '940GZZLUHSD'],
+    ['hammersmith-city', 'Paddington Platform 1', null],
+    ['district', 'Paddington Platform 2', '940GZZLUPAC'],
+    ['bakerloo', 'Paddington Platform 3', '940GZZLUPAC'],
+    ['bakerloo', 'Paddington Platform 4', '940GZZLUPAC'],
+    ['circle', 'Paddington (Suburban) Platform 15', '940GZZLUPAH'],
+    ['district', 'Paddington Platform 16', null],
+    ['bakerloo', 'Paddington Platform 9', '940GZZLUPAC'],
+  ])('%s resolves "%s" to %s', (lineId, text, expected) => {
+    expect(createStationNameResolver(topology.get(lineId)!).resolve(text)).toBe(expected);
+  });
+
+  const infer = (lineId: string, steps: string[]): InferHopEventsResult =>
+    inferHopEvents(
+      steps.map((currentLocation, i) => ({
+        rows: [{ lineId, vehicleId: '025', currentLocation, timestamp: iso(T0 + i * 40) }],
+      }))
+    );
+
+  test('counts arrivals at Hammersmith Platform 4 only on District and Piccadilly', () => {
+    const hc = (platform: number): InferHopEventsResult =>
+      infer('hammersmith-city', [
+        'At Goldhawk Road Platform 2',
+        'Between Goldhawk Road and Hammersmith',
+        `Approaching Hammersmith Platform ${platform}`,
+        `At Hammersmith Platform ${platform}`,
+      ]);
+    const wrong = hc(4);
+    expect(wrong.events).toEqual([]);
+    expect(wrong.rejections['unresolved-station']).toBe(2);
+    expect(hc(2).events.map((e) => [e.from, e.to])).toEqual([['940GZZLUGHK', '940GZZLUHSC']]);
+
+    const district = infer('district', [
+      'At Barons Court',
+      'Between Barons Court and Hammersmith',
+      'Approaching Hammersmith Platform 4',
+      'At Hammersmith Platform 4',
+    ]);
+    expect(district.events.map((e) => [e.from, e.to])).toEqual([['940GZZLUBSC', '940GZZLUHSD']]);
+  });
+});
+
 describe('aggregateHopEvents and tfl-ts/meta/run-times', () => {
   test('computes flat per-hop p10/p50/p90 and gates on minSamples = 20', () => {
     expect(DEFAULT_MIN_SAMPLES).toBe(20);
