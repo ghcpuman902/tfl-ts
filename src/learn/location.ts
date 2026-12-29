@@ -126,6 +126,21 @@ const knownStationNames = (): Set<string> => {
   return names;
 };
 
+/**
+ * Paddington platforms recorded against each Paddington station: 1 and 2
+ * (Circle, District) and 3 and 4 (Bakerloo) at 940GZZLUPAC, 15 and 16 at
+ * 940GZZLUPAH.
+ */
+const PADDINGTON_PLATFORM_RE = /^paddington(?:\s*\(suburban\))?\s*,?\s*plat?form\s*(\d+)$/i;
+const PADDINGTON_PLATFORMS: ReadonlyMap<string, string> = new Map([
+  ['1', '940GZZLUPAC'],
+  ['2', '940GZZLUPAC'],
+  ['3', '940GZZLUPAC'],
+  ['4', '940GZZLUPAC'],
+  ['15', '940GZZLUPAH'],
+  ['16', '940GZZLUPAH'],
+]);
+
 /** Pre-indexed normalised station lookup for a single line. */
 export interface StationNameResolver {
   resolve(stationText: string): string | null;
@@ -164,6 +179,11 @@ export const createStationNameResolver = (topology: LineTopology): StationNameRe
 
   return {
     resolve(stationText: string): string | null {
+      const paddington = PADDINGTON_PLATFORM_RE.exec(stationText.trim());
+      if (paddington) {
+        const id = PADDINGTON_PLATFORMS.get(paddington[1]);
+        if (id !== undefined) return topology.stations.has(id) ? id : null;
+      }
       const norm = locationName(stationText);
       if (norm.length < 3) return null;
       if (exact.has(norm)) return exact.get(norm) ?? null;

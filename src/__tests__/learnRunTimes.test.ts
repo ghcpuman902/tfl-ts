@@ -961,6 +961,45 @@ describe('inferHopEvents — Circle Paddington stations', () => {
   });
 });
 
+describe('inferHopEvents — Hammersmith & City Paddington platforms', () => {
+  // Recorded location formats of a Circle/District train calling at Paddington platforms 1/2,
+  // which appear under hammersmith-city, followed by the run to Edgware Road.
+  const hc = (sec: number, currentLocation: string): ArrivalPoll => ({
+    rows: [
+      {
+        lineId: 'hammersmith-city',
+        vehicleId: '073',
+        naptanId: '940GZZLUERC',
+        currentLocation,
+        timestamp: iso(T0 + sec),
+      },
+    ],
+  });
+  const toEdgwareRoad = [
+    hc(30, 'Between Paddington and Edgware Road'),
+    hc(60, 'Between Paddington and Edgware Road'),
+    hc(90, 'Approaching Edgware Road Platform 2'),
+    hc(120, 'At Platform'),
+  ];
+
+  test.each(['At Paddington Platform 1', 'At Paddington Platform 2'])(
+    'does not take "%s" as Paddington (H&C Line)',
+    (atPaddington) => {
+      const res = inferHopEvents([hc(0, atPaddington), ...toEdgwareRoad]);
+      expect(res.events).toEqual([]);
+      expect(res.rejections['unresolved-station']).toBe(1);
+    }
+  );
+
+  test.each(['At Paddington (Suburban) Platform 15', 'At Paddington (Suburban) Platform 16'])(
+    'still learns the run from "%s" to Edgware Road',
+    (atPaddington) => {
+      const res = inferHopEvents([hc(0, atPaddington), ...toEdgwareRoad]);
+      expect(res.events.map((e) => [e.from, e.to])).toEqual([['940GZZLUPAH', '940GZZLUERC']]);
+    }
+  );
+});
+
 describe('aggregateHopEvents and tfl-ts/meta/run-times', () => {
   test('computes flat per-hop p10/p50/p90 and gates on minSamples = 20', () => {
     expect(DEFAULT_MIN_SAMPLES).toBe(20);
